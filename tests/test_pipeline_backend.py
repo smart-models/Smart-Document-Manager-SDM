@@ -12,9 +12,11 @@ import pytest
 from PIL import Image
 
 from ocrserver.config import Settings
+from ocrserver import quality
 from ocrserver.pipeline_backend import (
     PipelineBackend,
     image_to_png_bytes,
+    normalize_blocks,
     to_bgr_ndarray,
 )
 
@@ -85,6 +87,60 @@ def test_pipeline_pins_version_and_geometry_defaults(monkeypatch):
         "use_doc_orientation_classify",
     ):
         assert options[flag] is False, flag
+
+
+def test_quad_feeds_polygon_when_contour_is_missing():
+    quad = [[10, 20], [110, 30], [105, 80], [5, 70]]
+    [block] = normalize_blocks(
+        [
+            {
+                "block_label": "text",
+                "block_bbox": [5, 20, 110, 80],
+                "block_quad": quad,
+                "block_content": "a",
+            }
+        ]
+    )
+    assert block.polygon == quad
+    assert block.bbox == [5.0, 20.0, 110.0, 80.0]
+
+
+def test_eight_value_bbox_becomes_its_bounding_rectangle():
+    [block] = normalize_blocks(
+        [{"block_label": "text", "block_bbox": [10, 20, 110, 30, 105, 80, 5, 70]}]
+    )
+    assert block.bbox == [5.0, 20.0, 110.0, 80.0]
+    assert quality.megapixels(block.bbox) > 0
+
+
+def test_out_of_page_or_collinear_quad_keeps_its_coordinates_without_crashing():
+    outside = [[-12, -4], [2100, -4], [2100, 3000], [-12, 3000]]
+    collinear = [[0, 0], [10, 10], [20, 20], [30, 30]]
+    first, second = normalize_blocks(
+        [
+            {"block_label": "text", "block_quad": outside},
+            {"block_label": "text", "block_quad": collinear},
+        ]
+    )
+    assert first.polygon == outside
+    assert first.bbox == [-12.0, -4.0, 2100.0, 3000.0]
+    assert second.polygon == collinear
+    assert second.bbox == [0.0, 0.0, 30.0, 30.0]
+
+
+def test_contour_wins_over_quad():
+    contour = [[1, 2], [30, 2], [30, 40], [15, 45], [1, 40]]
+    [block] = normalize_blocks(
+        [
+            {
+                "block_label": "text",
+                "block_bbox": [1, 2, 30, 45],
+                "block_polygon_points": contour,
+                "block_quad": [[1, 2], [30, 2], [30, 45], [1, 45]],
+            }
+        ]
+    )
+    assert block.polygon == contour
 
 
 def test_extract_result_preserves_paddle_metadata_and_images():

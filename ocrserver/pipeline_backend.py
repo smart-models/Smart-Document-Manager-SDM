@@ -44,16 +44,48 @@ def to_bgr_ndarray(image: bytes | Image.Image | np.ndarray) -> np.ndarray:
         converted.close()
 
 
+def _points(value: list) -> list[list[float]]:
+    """Vertices as ``[[x, y], ...]`` from pairs or a flat ``[x1, y1, x2, ...]``."""
+    if value and not isinstance(value[0], (list, tuple)):
+        value = [value[i : i + 2] for i in range(0, len(value) - 1, 2)]
+    return [[float(x), float(y)] for x, y in value]
+
+
+def _rectangle(points: list) -> list[float]:
+    """Axis-aligned ``[x1, y1, x2, y2]`` enclosing the given vertices."""
+    vertices = _points(points)
+    xs = [x for x, _ in vertices]
+    ys = [y for _, y in vertices]
+    return [min(xs), min(ys), max(xs), max(ys)]
+
+
 def normalize_blocks(raw_blocks: list[dict]) -> list[Block]:
     """Map pipeline JSON blocks to the stable Block schema.
 
     Unknown labels pass through verbatim (non-exhaustive enum by design).
+
+    Geometry: ``bbox`` is always the rectangle ``[x1, y1, x2, y2]``, in the
+    pixels of the page the layout model received. PP-DocLayoutV4 regresses a
+    quadrilateral per region; PaddleX serializes it as ``block_quad`` and, when
+    a contour exists, ``block_polygon_points``. ``polygon`` keeps the contour
+    when present, otherwise the quadrilateral. A ``block_bbox`` carrying more
+    than four values (vertices) becomes its enclosing rectangle, and a block
+    with no rectangle at all gets the one enclosing its polygon. Coordinates
+    are kept as Paddle gave them, even outside the page: they are provenance.
     """
     blocks: list[Block] = []
     for i, raw in enumerate(raw_blocks):
         # PaddleOCR-VL emits block_label/block_content/block_bbox; keep the
         # generic label/coordinate/bbox keys as fallbacks.
         coord = raw.get("block_bbox") or raw.get("coordinate") or raw.get("bbox") or []
+        quad = raw.get("block_quad")
+        polygon = raw.get("block_polygon_points") or (_points(quad) if quad else None)
+        if len(coord) > 4:
+            bbox = _rectangle(coord)
+        elif coord:
+            bbox = [float(c) for c in coord]
+        else:
+            bbox = _rectangle(polygon) if polygon else []
         if "block_order" in raw:
             order = raw["block_order"]
         else:
@@ -61,14 +93,14 @@ def normalize_blocks(raw_blocks: list[dict]) -> list[Block]:
         blocks.append(
             Block(
                 type=raw.get("block_label") or raw.get("label", "unknown"),
-                bbox=[float(c) for c in coord],
+                bbox=bbox,
                 content=raw.get("block_content", raw.get("content", "")) or "",
                 order=int(order) if order is not None else None,
                 block_id=raw.get("block_id"),
                 group_id=raw.get("group_id"),
                 global_block_id=raw.get("global_block_id"),
                 global_group_id=raw.get("global_group_id"),
-                polygon=raw.get("block_polygon_points"),
+                polygon=polygon or None,
             )
         )
     return blocks
