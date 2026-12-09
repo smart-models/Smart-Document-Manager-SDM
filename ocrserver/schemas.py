@@ -888,9 +888,14 @@ class RagSection(RagOutputModel):
 
 
 class RagTokenizer(RagOutputModel):
-    """Record the exact tokenizer snapshot, file hash and library version."""
+    """Record the exact tokenizer snapshot, file hash and library version.
 
-    repo: Literal["PaddlePaddle/PaddleOCR-VL-1.6"]
+    Both pinned PaddleOCR-VL repositories are valid: 1.6 and 1.8 share one
+    tokenizer.json, so chunks of 1.6 archives refined on a 1.8 server (and the
+    reverse) keep their original identity.
+    """
+
+    repo: Literal["PaddlePaddle/PaddleOCR-VL-1.6", "PaddlePaddle/PaddleOCR-VL-1.8"]
     revision: Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
     sha256: RagHash
     library_version: RagNonempty
