@@ -17,6 +17,7 @@ from PIL import Image
 from ocrserver import quality
 from ocrserver.config import Settings
 from ocrserver.element_ocr import check_pixel_limit, strip_text_markers, upright_rgb
+from ocrserver.page_geometry import region_crop
 from ocrserver.schemas import PIPELINE_VERSION, Block
 
 logger = logging.getLogger(__name__)
@@ -428,8 +429,8 @@ class PipelineBackend:
                 break
             position = positions[suspect["block_id"]]
             block = page["blocks"][position]
-            left, top, right, bottom = (max(0, int(value)) for value in block.bbox)
-            crop = np.ascontiguousarray(array[top:bottom, left:right])
+            # Same region, orientation and rectification as the first reading.
+            crop = region_crop(array, block, page.get("geometry"))
             if not crop.size:
                 continue
             try:

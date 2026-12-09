@@ -1160,3 +1160,27 @@ def test_geometry_without_warp_params_keeps_the_request_flag():
         _geometry_result({"use_layout_deform": False})
     )
     assert page["geometry"] == {"rectify_requested": False, "warp_params": None}
+
+
+@pytest.mark.asyncio
+async def test_second_look_reads_the_region_returned_by_region_crop(monkeypatch):
+    """The second reading reuses the first reading's crop geometry (page_geometry)."""
+    calls = []
+    region = np.full((37, 53, 3), 255, dtype=np.uint8)
+
+    def fake_region_crop(page, block, geometry):
+        calls.append((page.shape, block.type, geometry))
+        return region
+
+    monkeypatch.setattr("ocrserver.pipeline_backend.region_crop", fake_region_crop)
+    pipeline = RereadPipeline([table_page(STUB)])
+    backend = reread_backend(pipeline)
+
+    await backend.parse_document([PAGE], 1, 120, 600, reread=True)
+
+    assert [(block_type, geometry) for _, block_type, geometry in calls] == [
+        ("table", None)
+    ]
+    ((shape, _options),) = pipeline.rereads
+    assert shape == (37, 53, 3)
+    await backend.aclose(1)
