@@ -11,9 +11,10 @@ import platform
 from collections.abc import Mapping
 from pathlib import Path
 
-from ocrserver.autotune.tiers import DEFAULT_MODEL_REVISION, GpuInfo
+from ocrserver.autotune.tiers import DEFAULT_MODEL_REPO, DEFAULT_MODEL_REVISION, GpuInfo
 
-MODEL_REPOSITORY = "PaddlePaddle/PaddleOCR-VL-1.6"
+# Alias kept for existing importers; the pin lives in ocrserver.autotune.tiers.
+MODEL_REPOSITORY = DEFAULT_MODEL_REPO
 logger = logging.getLogger(__name__)
 
 

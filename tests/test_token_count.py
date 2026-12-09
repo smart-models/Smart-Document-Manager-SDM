@@ -14,8 +14,8 @@ from ocrserver.config import Settings, load_settings
 from ocrserver.schemas import Block
 from ocrserver.token_count import ContentTokenCounter, resolve_tokenizer_path
 
-COMMIT = "c5630abae1d940eafe0697512a0325494b02ab42"
-MODEL_DIR = "models--PaddlePaddle--PaddleOCR-VL-1.6"
+COMMIT = "104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5"
+MODEL_DIR = "models--PaddlePaddle--PaddleOCR-VL-1.8"
 
 
 class WordTokenizer:
@@ -92,7 +92,7 @@ def test_annotate_counts_content_and_caches_tokenizer(tmp_path):
     ]
     usage = counter.annotate(blocks)
     assert usage is not None
-    assert usage.tokenizer == f"PaddlePaddle/PaddleOCR-VL-1.6@{COMMIT}"
+    assert usage.tokenizer == f"PaddlePaddle/PaddleOCR-VL-1.8@{COMMIT}"
     assert (usage.content_tokens, usage.blocks) == (2, 2)
     assert [block.content_tokens for block in blocks] == [2, 0]
     expected = tmp_path / "hub" / MODEL_DIR / "snapshots" / COMMIT / "tokenizer.json"
@@ -233,7 +233,7 @@ async def test_parse_reports_content_token_usage(tmp_path):
     assert response.status_code == 200
     body = response.json()
     assert body["usage"] == {
-        "tokenizer": f"PaddlePaddle/PaddleOCR-VL-1.6@{COMMIT}",
+        "tokenizer": f"PaddlePaddle/PaddleOCR-VL-1.8@{COMMIT}",
         "content_tokens": 2,
         "blocks": 2,
     }

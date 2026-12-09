@@ -76,7 +76,7 @@ Configured via `.env` and `compose.yml` (Sections 02 and 09):
 | `OCR_VLLM_IMAGE` | `ocr-vllm:0.32.0-security` | Image tag run by `vllm-paddleocr` |
 | `OCR_VLLM_PORT` | `8080` (internal) | Container listener port (`OCR_VLLM_DOCS_PORT=8081` on host loopback) |
 | `OCR_VLLM_SERVED_MODEL_NAME` | empty → `PaddleOCR-VL-0.9B` | `--served-model-name` alias expected by `ocr-api` |
-| `OCR_VLLM_MODEL_REVISION` | `c5630abae1d940eafe0697512a0325494b02ab42` | Immutable Hugging Face revision passed to `--revision` |
+| `OCR_VLLM_MODEL_REVISION` | empty → `104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5` (PaddleOCR-VL 1.8) | Immutable Hugging Face revision passed to `--revision`; `ocr-api` resolves the same default |
 | `OCR_VLLM_GPU_MEM_UTIL` | empty (hardware-selected) | Override `--gpu-memory-utilization` (`(0, 1]`), checked against known free VRAM and estimated minimum footprint |
 | `OCR_VLLM_MAX_NUM_SEQS` | empty (tier-selected) | Override `--max-num-seqs` |
 | `OCR_VLLM_MAX_NUM_BATCHED_TOKENS` | empty → `16384` | Positive integer `--max-num-batched-tokens` |

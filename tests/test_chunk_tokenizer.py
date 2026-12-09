@@ -8,12 +8,12 @@ import pytest
 from ocrserver.chunking.errors import ChunkError
 from ocrserver.chunking.tokenizer import PaddleTokenizer
 
-COMMIT = "c5630abae1d940eafe0697512a0325494b02ab42"
-REPO = "PaddlePaddle/PaddleOCR-VL-1.6"
+COMMIT = "104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5"
+REPO = "PaddlePaddle/PaddleOCR-VL-1.8"
 
 
 def cache_file(root: Path) -> Path:
-    path = root / "hub" / "models--PaddlePaddle--PaddleOCR-VL-1.6"
+    path = root / "hub" / f"models--{REPO.replace('/', '--')}"
     snapshot = path / "snapshots" / COMMIT
     snapshot.mkdir(parents=True)
     (snapshot / "tokenizer.json").write_text("{}", encoding="utf-8")
@@ -110,9 +110,9 @@ def test_incompatible_or_path_shaped_labels_are_rejected(tmp_path, label):
 
 
 # Another pinned repository whose tokenizer.json may be byte-identical to the
-# local one (PaddleOCR-VL 1.6 and 1.8 share the same file).
-OTHER_REPO = "PaddlePaddle/PaddleOCR-VL-1.8"
-OTHER_COMMIT = "104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5"
+# local one (PaddleOCR-VL 1.8 and 1.6 share the same file).
+OTHER_REPO = "PaddlePaddle/PaddleOCR-VL-1.6"
+OTHER_COMMIT = "c5630abae1d940eafe0697512a0325494b02ab42"
 # SHA-256 of the "{}" tokenizer.json written by cache_file.
 LOCAL_SHA = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
 KNOWN_TABLE = "ocrserver.chunking.tokenizer.KNOWN_TOKENIZER_SHA256"

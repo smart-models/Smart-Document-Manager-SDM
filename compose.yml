@@ -125,7 +125,7 @@ services:
       OCR_CORS_ORIGINS: ${OCR_CORS_ORIGINS:-}
       OCR_VLLM_URL: http://vllm-paddleocr:8080/v1
       OCR_VLLM_SERVED_MODEL: ${OCR_VLLM_SERVED_MODEL_NAME:-PaddleOCR-VL-0.9B}
-      OCR_VLLM_MODEL_REVISION: ${OCR_VLLM_MODEL_REVISION:-c5630abae1d940eafe0697512a0325494b02ab42}
+      OCR_VLLM_MODEL_REVISION: ${OCR_VLLM_MODEL_REVISION:-}
       OCR_HF_CACHE_DIR: ${OCR_HF_CACHE_DIR:-/app/model_cache/hf}
       # Optional RAG CPU work; independent guards, not OCR inference capacity.
       OCR_CHUNK_MAX_INPUT_BYTES: ${OCR_CHUNK_MAX_INPUT_BYTES:-33554432}

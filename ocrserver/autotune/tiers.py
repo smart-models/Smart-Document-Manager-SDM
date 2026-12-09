@@ -12,7 +12,12 @@ RUNTIME_OVERHEAD_GB = 1.5  # CUDA context + activations + CUDA graphs
 FLOOR_GPU_MEM_UTIL = 0.20
 CEIL_GPU_MEM_UTIL = 0.90
 FREE_VRAM_SAFETY = 0.92  # never target more than 92% of currently-free VRAM
-DEFAULT_MODEL_REVISION = "c5630abae1d940eafe0697512a0325494b02ab42"
+# The one place the served PaddleOCR-VL model is pinned. ocr-api (tokenizer
+# cache path, archive provenance, autotune fingerprint) and the vLLM Stage-1
+# entrypoint import these names; Compose passes OCR_VLLM_MODEL_REVISION through
+# empty, so both services resolve it to DEFAULT_MODEL_REVISION themselves.
+DEFAULT_MODEL_REPO = "PaddlePaddle/PaddleOCR-VL-1.8"
+DEFAULT_MODEL_REVISION = "104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5"
 
 
 @dataclass(frozen=True)

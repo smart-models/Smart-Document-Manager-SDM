@@ -285,3 +285,29 @@ def test_vllm_and_layout_reserve_the_same_selected_gpu():
     compose = (Path(__file__).resolve().parents[1] / "compose.yml").read_text()
     assert "count: all" not in compose
     assert compose.count('device_ids: ["${OCR_GPU_DEVICE:-0}"]') == 2
+
+
+def test_api_and_vllm_resolve_the_same_default_revision():
+    """An empty OCR_VLLM_MODEL_REVISION must land both services on one snapshot.
+
+    Compose passes the variable through unchanged to ocr-api and to vLLM; each
+    service resolves an empty value to DEFAULT_MODEL_REVISION itself. A
+    hard-coded Compose default for one service only would let vLLM serve one
+    revision while ocr-api looks for the tokenizer of another.
+    """
+    from pathlib import Path
+
+    from ocrserver.autotune.tiers import (
+        DEFAULT_MODEL_REPO,
+        DEFAULT_MODEL_REVISION,
+        build_vllm_command,
+        select_tier,
+    )
+    from ocrserver.config import load_settings
+
+    compose = (Path(__file__).resolve().parents[1] / "compose.yml").read_text()
+    assert compose.count("OCR_VLLM_MODEL_REVISION: ${OCR_VLLM_MODEL_REVISION:-}") == 2
+    env = {"OCR_VLLM_MODEL_REVISION": ""}
+    assert load_settings(env, None).vllm_model_revision == DEFAULT_MODEL_REVISION
+    command = build_vllm_command(select_tier(None, {}), DEFAULT_MODEL_REPO, 8080, env)
+    assert command[command.index("--revision") + 1] == DEFAULT_MODEL_REVISION

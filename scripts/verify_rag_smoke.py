@@ -21,9 +21,10 @@ def run(pdf: Path, output: Path, base_url: str) -> dict:
     from ocrserver.token_count import resolve_tokenizer_path
 
     output.mkdir(parents=True, exist_ok=True)
-    revision = os.environ.get(
-        "OCR_VLLM_MODEL_REVISION",
-        "c5630abae1d940eafe0697512a0325494b02ab42",
+    from ocrserver.autotune.tiers import DEFAULT_MODEL_REVISION
+
+    revision = (
+        os.environ.get("OCR_VLLM_MODEL_REVISION", "").strip() or DEFAULT_MODEL_REVISION
     )
     tokenizer_path = resolve_tokenizer_path(
         os.environ.get("OCR_HF_CACHE_DIR", "/app/model_cache/hf"),

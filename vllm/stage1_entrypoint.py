@@ -15,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ocrserver.autotune.tiers import (
+    DEFAULT_MODEL_REPO,
     _env_int,
     build_vllm_command,
     detect_gpu,
@@ -22,7 +23,8 @@ from ocrserver.autotune.tiers import (
 )
 
 logger = logging.getLogger(__name__)
-MODEL = "PaddlePaddle/PaddleOCR-VL-1.6"
+# Alias kept for existing importers; the pin lives in ocrserver.autotune.tiers.
+MODEL = DEFAULT_MODEL_REPO
 DEFAULT_PORT = 8080
 
 

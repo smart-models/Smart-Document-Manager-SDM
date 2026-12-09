@@ -16,11 +16,13 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
+from ocrserver.autotune.tiers import DEFAULT_MODEL_REPO
 from ocrserver.schemas import Block, TokenUsage
 
 logger = logging.getLogger(__name__)
 
-MODEL_REPO = "PaddlePaddle/PaddleOCR-VL-1.6"
+# Repository whose snapshot holds the local tokenizer: the served model.
+MODEL_REPO = DEFAULT_MODEL_REPO
 # Immutable tokenizer identities known to SDM: (repository, 40-hex commit) ->
 # SHA-256 of that snapshot's tokenizer.json. PaddleOCR-VL 1.6 and 1.8 ship a
 # byte-identical tokenizer.json, so a document labelled with either pinned

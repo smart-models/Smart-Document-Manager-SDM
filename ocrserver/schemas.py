@@ -19,14 +19,19 @@ from pydantic import (
     model_validator,
 )
 
+from ocrserver.autotune.tiers import DEFAULT_MODEL_REPO
+
 # Release version of the ocr-api service, the one place it is defined. It is
 # reported by /health, the OpenAPI document, the ocr_server_info metric and
 # every archive manifest ("application_version"); the ocr-api image label in
 # the Dockerfile must match it (tests/test_release_version.py). Editing it
 # changes the autotune source digest, so the next start recalibrates once.
 APP_VERSION = "1.0.1"
-MODEL_NAME = "PaddlePaddle/PaddleOCR-VL-1.6"
-PIPELINE_VERSION = "v1.6"
+# The served model (pinned in ocrserver.autotune.tiers) and the PaddleOCR-VL
+# pipeline version passed to PaddleOCRVL; both are recorded in /parse
+# responses and archive manifests as provenance.
+MODEL_NAME = DEFAULT_MODEL_REPO
+PIPELINE_VERSION = "v1.8"
 ELEMENT_TASKS = ("ocr", "table", "formula", "chart", "spotting", "seal")
 
 
