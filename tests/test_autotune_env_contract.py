@@ -379,9 +379,7 @@ async def test_calibration_uses_the_served_policy(monkeypatch):
     assert [call["use_layout_deform"] for call in paddle.kwargs] == [True, False, True]
 
 
-def test_fingerprint_is_reused_for_the_same_rectify_mode_and_invalidated_when_it_changes(
-    monkeypatch,
-):
+def test_fingerprint_reuses_one_rectify_mode_and_invalidates_another(monkeypatch):
     monkeypatch.setattr("ocrserver.autotune.fingerprint._source_digest", lambda: "same")
     off = {"OCR_LAYOUT_RECTIFY": "off"}
     assert build_fingerprint(None, off) == build_fingerprint(None, off)
