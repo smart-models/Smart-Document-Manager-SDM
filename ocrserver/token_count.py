@@ -21,6 +21,24 @@ from ocrserver.schemas import Block, TokenUsage
 logger = logging.getLogger(__name__)
 
 MODEL_REPO = "PaddlePaddle/PaddleOCR-VL-1.6"
+# Immutable tokenizer identities known to SDM: (repository, 40-hex commit) ->
+# SHA-256 of that snapshot's tokenizer.json. PaddleOCR-VL 1.6 and 1.8 ship a
+# byte-identical tokenizer.json, so a document labelled with either pinned
+# revision has exactly the token counts the other would produce. The chunker
+# accepts a label of a repository other than MODEL_REPO only through this
+# table and only when the hash equals the local tokenizer's (see
+# PaddleTokenizer.assert_compatible). Branches and tags never qualify: they
+# move, and a moving reference cannot prove a hash.
+KNOWN_TOKENIZER_SHA256: dict[tuple[str, str], str] = {
+    (
+        "PaddlePaddle/PaddleOCR-VL-1.6",
+        "c5630abae1d940eafe0697512a0325494b02ab42",
+    ): "c8a215a59183d0d0781adc33bacd3ce6162716f7fd568fb30234a74d69803a7d",
+    (
+        "PaddlePaddle/PaddleOCR-VL-1.8",
+        "104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5",
+    ): "c8a215a59183d0d0781adc33bacd3ce6162716f7fd568fb30234a74d69803a7d",
+}
 TokenizerLoader = Callable[[Path], Any]
 
 

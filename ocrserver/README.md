@@ -186,6 +186,16 @@ descriptions live in [`.env.example`](../.env.example) and
   document content. Uvicorn's access lines drop the query string too, since
   storage prefixes and keys include the original file name. Only `/`, `/health`, `/assets/*` (when frontend is enabled),
   and `/docs`, `/redoc`, `/openapi.json` (when Swagger is enabled) bypass bearer auth.
+- **Chunking accepts only a tokenizer that counts exactly like the local one.**
+  `/chunk`, `/parse/chunks` and storage refinement compare the document's
+  `usage.tokenizer` (`repo@revision`) with the loaded local tokenizer. For the
+  active repository the revision must resolve in the local cache to the loaded
+  snapshot (a branch such as `main` is accepted through its `refs` entry). For
+  another repository only a pinned 40-hex commit listed in
+  `token_count.KNOWN_TOKENIZER_SHA256` with the same `tokenizer.json` SHA-256 is
+  accepted, without looking up that snapshot; PaddleOCR-VL 1.6 and 1.8 share
+  that file, so archives of either version chunk on a server running the other.
+  Anything else is `422 tokenizer_mismatch`.
 - **Per-page failures do not crash `/parse`.** If one page times out or fails VLM
   recognition, `/parse` records a structured page error and warning while
   returning results for the remaining pages.

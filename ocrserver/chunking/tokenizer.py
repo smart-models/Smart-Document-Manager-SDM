@@ -12,10 +12,14 @@ from typing import Any
 from ocrserver.chunking.errors import ChunkError
 from ocrserver.schemas import RagTokenizer
 from ocrserver.token_count import (
+    KNOWN_TOKENIZER_SHA256,
     MODEL_REPO,
     TokenizerLoader,
     resolve_tokenizer_path,
 )
+
+# A pinned Hugging Face commit: the only revision form that names fixed bytes.
+_COMMIT = re.compile(r"[0-9a-f]{40}")
 
 
 def _load(path: Path) -> Any:
@@ -90,11 +94,31 @@ class PaddleTokenizer:
             ) from exc
 
     def assert_compatible(self, label: str | None) -> None:
-        """Reject an upstream tokenizer revision differing from the local one."""
+        """Reject an upstream tokenizer whose counts could differ from the local one.
+
+        ``label`` is the ``repo@revision`` a parsed document declares (its
+        ``usage.tokenizer``); ``None`` means the document declares none.
+
+        - For the active repository (``MODEL_REPO``) the declared revision must
+          resolve, in the local cache, to the loaded snapshot. A branch such as
+          ``main`` is accepted when its ``refs`` entry points at that commit.
+        - For any other repository the label must be a pinned 40-hex commit
+          listed in ``KNOWN_TOKENIZER_SHA256`` with exactly the SHA-256 of the
+          loaded tokenizer.json. The other repository's snapshot is never
+          looked up in the cache: the recorded hash is the proof.
+
+        Everything else raises ``tokenizer_mismatch``.
+        """
         identity = self.identity
         if label is None:
             return
         repo, separator, declared = label.partition("@")
+        if (
+            repo != MODEL_REPO
+            and _COMMIT.fullmatch(declared)
+            and KNOWN_TOKENIZER_SHA256.get((repo, declared)) == identity["sha256"]
+        ):
+            return
         compatible = repo == MODEL_REPO and separator and _safe_revision(declared)
         actual = declared
         if compatible and declared != identity["revision"]:

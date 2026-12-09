@@ -107,3 +107,60 @@ def test_incompatible_or_path_shaped_labels_are_rejected(tmp_path, label):
     with pytest.raises(ChunkError) as raised:
         tokenizer.assert_compatible(label)
     assert raised.value.code == "tokenizer_mismatch"
+
+
+# Another pinned repository whose tokenizer.json may be byte-identical to the
+# local one (PaddleOCR-VL 1.6 and 1.8 share the same file).
+OTHER_REPO = "PaddlePaddle/PaddleOCR-VL-1.8"
+OTHER_COMMIT = "104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5"
+# SHA-256 of the "{}" tokenizer.json written by cache_file.
+LOCAL_SHA = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+KNOWN_TABLE = "ocrserver.chunking.tokenizer.KNOWN_TOKENIZER_SHA256"
+
+
+def _local_tokenizer(root):
+    """A loaded local tokenizer for REPO@COMMIT backed by cache_file."""
+    cache_file(root)
+    return PaddleTokenizer(str(root), COMMIT, loader=lambda _: UnicodeTokenizer())
+
+
+def test_known_pinned_label_of_another_repo_is_accepted_when_hashes_match(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(KNOWN_TABLE, {(OTHER_REPO, OTHER_COMMIT): LOCAL_SHA})
+    _local_tokenizer(tmp_path).assert_compatible(f"{OTHER_REPO}@{OTHER_COMMIT}")
+
+
+def test_known_pinned_label_of_another_repo_is_rejected_when_hashes_differ(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(KNOWN_TABLE, {(OTHER_REPO, OTHER_COMMIT): "0" * 64})
+    with pytest.raises(ChunkError) as raised:
+        _local_tokenizer(tmp_path).assert_compatible(f"{OTHER_REPO}@{OTHER_COMMIT}")
+    assert raised.value.code == "tokenizer_mismatch"
+
+
+def test_branch_label_of_another_repo_is_rejected(tmp_path, monkeypatch):
+    monkeypatch.setattr(KNOWN_TABLE, {(OTHER_REPO, OTHER_COMMIT): LOCAL_SHA})
+    with pytest.raises(ChunkError) as raised:
+        _local_tokenizer(tmp_path).assert_compatible(f"{OTHER_REPO}@main")
+    assert raised.value.code == "tokenizer_mismatch"
+
+
+def test_unknown_pinned_label_of_another_repo_is_rejected(tmp_path, monkeypatch):
+    monkeypatch.setattr(KNOWN_TABLE, {})
+    with pytest.raises(ChunkError) as raised:
+        _local_tokenizer(tmp_path).assert_compatible(f"{OTHER_REPO}@{OTHER_COMMIT}")
+    assert raised.value.code == "tokenizer_mismatch"
+
+
+def test_known_tokenizer_table_pins_one_hash_for_both_revisions():
+    from ocrserver.token_count import KNOWN_TOKENIZER_SHA256
+
+    assert set(KNOWN_TOKENIZER_SHA256) == {
+        ("PaddlePaddle/PaddleOCR-VL-1.6", "c5630abae1d940eafe0697512a0325494b02ab42"),
+        ("PaddlePaddle/PaddleOCR-VL-1.8", "104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5"),
+    }
+    assert set(KNOWN_TOKENIZER_SHA256.values()) == {
+        "c8a215a59183d0d0781adc33bacd3ce6162716f7fd568fb30234a74d69803a7d"
+    }
