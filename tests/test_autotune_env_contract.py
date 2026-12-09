@@ -311,3 +311,13 @@ def test_api_and_vllm_resolve_the_same_default_revision():
     assert load_settings(env, None).vllm_model_revision == DEFAULT_MODEL_REVISION
     command = build_vllm_command(select_tier(None, {}), DEFAULT_MODEL_REPO, 8080, env)
     assert command[command.index("--revision") + 1] == DEFAULT_MODEL_REVISION
+
+
+def test_compose_passes_layout_rectify_to_ocr_api():
+    import re
+    from pathlib import Path
+
+    # Like OCR_TABLE_REREAD: an empty value, so the default lives in config.py.
+    assert "OCR_LAYOUT_RECTIFY: ${OCR_LAYOUT_RECTIFY:-}" in _ocr_api_service()
+    template = (Path(__file__).resolve().parents[1] / ".env.example").read_text()
+    assert re.search(r"^OCR_LAYOUT_RECTIFY=$", template, re.M)

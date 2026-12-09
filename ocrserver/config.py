@@ -12,6 +12,8 @@ from ocrserver.autotune.tiers import DEFAULT_MODEL_REVISION
 
 
 LABEL_PATTERN = re.compile(r"[A-Za-z0-9._-]+")
+# Accepted values of OCR_LAYOUT_RECTIFY (Settings.layout_rectify).
+LAYOUT_RECTIFY_MODES = frozenset({"auto", "on", "off"})
 # Label shown for UPSTREAM_CLIENT_TOKEN, the credential ocr-mcp presents. The
 # '@' prefix cannot appear in an operator label, so the two never collide.
 SERVICE_TOKEN_LABEL = "@mcp"
@@ -81,6 +83,12 @@ class Settings:
     # loop in it. This is the only place the default is set: Compose and
     # .env.example pass an empty value through.
     table_reread: bool = True
+    # PP-DocLayoutV4 page rectification (use_layout_deform), decided per page
+    # by Paddle when requested: "auto" requests it for image inputs only (no
+    # rasterization DPI), "on" for every page, "off" never. Like table_reread,
+    # this is the only place the default is set: Compose and .env.example pass
+    # an empty value through.
+    layout_rectify: str = "off"
     vllm_url: str = "http://vllm-paddleocr:8080/v1"
     vllm_served_model: str = "PaddleOCR-VL-0.9B"
     hf_cache_dir: str = ""
@@ -167,6 +175,8 @@ class Settings:
             type(self.layout_threads) is not int or self.layout_threads < 1
         ):
             raise ValueError("layout_threads must be a positive integer")
+        if self.layout_rectify not in LAYOUT_RECTIFY_MODES:
+            raise ValueError("OCR_LAYOUT_RECTIFY must be auto, on or off")
         if self.page_parallelism != 1:
             raise ValueError("page_parallelism must be 1 (serial Paddle predictor)")
         for name in (
@@ -338,6 +348,7 @@ _ENV_KEYS = {
     "vl_max_inflight": "OCR_VL_MAX_INFLIGHT",
     "vl_max_num_seqs": "OCR_VLLM_MAX_NUM_SEQS",
     "table_reread": "OCR_TABLE_REREAD",
+    "layout_rectify": "OCR_LAYOUT_RECTIFY",
     "vllm_url": "OCR_VLLM_URL",
     "vllm_served_model": "OCR_VLLM_SERVED_MODEL",
     "hf_cache_dir": "OCR_HF_CACHE_DIR",

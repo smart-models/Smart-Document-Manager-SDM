@@ -278,3 +278,12 @@ async def test_standard_mode_still_serves_inference_routes():
         parse = await http.post("/parse", json={"image_base64": PNG})
         ocr = await http.post("/ocr", json={"image_base64": PNG})
     assert parse.status_code == 200 and ocr.status_code == 200
+
+
+async def test_archive_only_accepts_layout_rectify_on_and_still_refuses_ocr():
+    app, pipeline, recognizer, runtime = archive_app(layout_rectify="on")
+    async with client(app) as http:
+        response = await http.post("/parse", json={"image_base64": PNG})
+    assert response.status_code == 503
+    assert response.json() == REFUSAL
+    assert pipeline.calls == []
