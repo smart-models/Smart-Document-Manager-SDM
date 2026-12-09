@@ -59,6 +59,34 @@ def test_layout_threads_from_settings_reach_pipeline_constructor(monkeypatch):
     assert options["cpu_threads"] == 3
 
 
+def test_pipeline_pins_version_and_geometry_defaults(monkeypatch):
+    """SDM fixes the 1.8 pipeline and every optional stage, whatever Paddle defaults.
+
+    Rectification is decided per call (use_layout_deform at predict time);
+    the constructor value only sets the inherited default, which stays off.
+    """
+    options = {}
+
+    def create_pipeline(**kwargs):
+        options.update(kwargs)
+        return SimpleNamespace()
+
+    monkeypatch.setitem(sys.modules, "paddle", SimpleNamespace())
+    monkeypatch.setitem(
+        sys.modules, "paddleocr", SimpleNamespace(PaddleOCRVL=create_pipeline)
+    )
+    PipelineBackend(Settings(), "http://unused")._ensure_pipeline()
+    assert options["pipeline_version"] == "v1.8"
+    for flag in (
+        "use_layout_deform",
+        "use_chart_recognition",
+        "use_seal_recognition",
+        "use_doc_unwarping",
+        "use_doc_orientation_classify",
+    ):
+        assert options[flag] is False, flag
+
+
 def test_extract_result_preserves_paddle_metadata_and_images():
     class Result:
         markdown: ClassVar[dict] = {

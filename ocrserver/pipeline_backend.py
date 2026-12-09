@@ -16,7 +16,7 @@ from PIL import Image
 from ocrserver import quality
 from ocrserver.config import Settings
 from ocrserver.element_ocr import check_pixel_limit, upright_rgb
-from ocrserver.schemas import Block
+from ocrserver.schemas import PIPELINE_VERSION, Block
 
 logger = logging.getLogger(__name__)
 
@@ -235,11 +235,23 @@ class PipelineBackend:
         if self._layout_threads is not None:
             options["cpu_threads"] = self._layout_threads
         self._pipeline = PaddleOCRVL(
-            pipeline_version="v1.6",
+            pipeline_version=PIPELINE_VERSION,
+            # Pin every optional stage so a changed PaddleOCR default cannot
+            # change SDM's output silently. Page rectification
+            # (PP-DocLayoutV4 deformation head) is chosen per predict call;
+            # this only fixes the inherited default. Chart and seal regions
+            # stay images, as in 1.6. UVDoc unwarping and whole-page
+            # orientation classification stay off: they would change the
+            # raster the layout boxes refer to.
+            use_layout_deform=False,
+            use_chart_recognition=False,
+            use_seal_recognition=False,
+            use_doc_unwarping=False,
+            use_doc_orientation_classify=False,
             vl_rec_backend="vllm-server",
             vl_rec_server_url=self._vllm_url,
             # Must match vLLM's --served-model-name; otherwise paddleocr sends
-            # the local model name ("PaddleOCR-VL-1.6-0.9B") and vLLM 404s, which
+            # the local model name ("PaddleOCR-VL-1.8-0.9B") and vLLM 404s, which
             # crashes the native vlm worker under concurrency.
             vl_rec_api_model_name=self._settings.vllm_served_model,
             # Bound concurrent VL requests to vLLM. Default (200) floods an
