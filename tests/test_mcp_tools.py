@@ -667,3 +667,46 @@ async def test_parse_text_is_silent_about_json_rag_pages_when_none_is_flagged():
 
     assert "json_rag pages" not in result.content[0].text
     assert "carry no mark" not in result.content[0].text
+
+
+async def test_ocr_parse_document_returns_geometry_in_structured_content():
+    page = {
+        **PARSE["pages"][0],
+        "geometry": {
+            "rectify_requested": True,
+            "warp_params": [3.5, 0.97, None, 0.0, 0.0],
+        },
+    }
+    payload = {**PARSE, "pages": [page]}
+
+    def handler(request):
+        if request.url.path == "/parse":
+            return httpx.Response(200, json=payload)
+        return successful(request)
+
+    async with harness(handler) as (client, _calls):
+        result = await client.call_tool(
+            "ocr_parse_document",
+            {"params": {"image_base64": PNG, "response_format": "json"}},
+        )
+    assert not result.is_error
+    assert result.structured_content["pages"][0]["geometry"] == page["geometry"]
+
+
+async def test_ocr_parse_document_rejects_malformed_geometry():
+    page = {
+        **PARSE["pages"][0],
+        "geometry": {"rectify_requested": True, "warp_params": [1.0, 2.0]},
+    }
+
+    def handler(request):
+        if request.url.path == "/parse":
+            return httpx.Response(200, json={**PARSE, "pages": [page]})
+        return successful(request)
+
+    async with harness(handler) as (client, _calls):
+        result = await client.call_tool(
+            "ocr_parse_document",
+            {"params": {"image_base64": PNG, "response_format": "json"}},
+        )
+    assert result.is_error

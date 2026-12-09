@@ -1096,3 +1096,67 @@ async def test_parse_page_applies_the_image_policy():
     await backend.parse_page(np.zeros((4, 4, 3), dtype=np.uint8), 1, 5)
     assert pipeline.kwargs[0]["use_layout_deform"] is True
     await backend.aclose(1)
+
+
+def _geometry_result(model_settings=None, warp_params=None, blocks=()):
+    """A fake PaddleX page result carrying rectification metadata."""
+    layout = {"boxes": []}
+    if warp_params is not None:
+        layout["warp_params"] = warp_params
+    res = {"parsing_res_list": list(blocks), "layout_det_res": layout}
+    if model_settings is not None:
+        res["model_settings"] = model_settings
+    return SimpleNamespace(markdown="", json={"res": res})
+
+
+def test_geometry_reports_requested_flag_and_five_warp_params():
+    page = PipelineBackend._extract_result(
+        _geometry_result({"use_layout_deform": True}, [3.5, 0.97, 0.4, 0.01, 0.0])
+    )
+    assert page["geometry"] == {
+        "rectify_requested": True,
+        "warp_params": [3.5, 0.97, 0.4, 0.01, 0.0],
+    }
+
+
+def test_non_finite_warp_params_become_null_and_json_stays_valid():
+    import json
+    import math
+
+    page = PipelineBackend._extract_result(
+        _geometry_result(
+            {"use_layout_deform": True}, [math.nan, 0.95, math.inf, 0.0, -math.inf]
+        )
+    )
+    assert page["geometry"]["warp_params"] == [None, 0.95, None, 0.0, None]
+    json.dumps(page["geometry"], allow_nan=False)
+
+
+def test_quarter_turn_page_keeps_bbox_and_polygon_in_received_coordinates():
+    quad = [[100, 50], [400, 50], [400, 900], [100, 900]]
+    page = PipelineBackend._extract_result(
+        _geometry_result(
+            {"use_layout_deform": True},
+            [90.0, 0.95, 0.0, 0.0, 0.0],
+            [
+                {
+                    "block_label": "text",
+                    "block_bbox": [100, 50, 400, 900],
+                    "block_quad": quad,
+                }
+            ],
+        )
+    )
+    assert page["blocks"][0].bbox == [100.0, 50.0, 400.0, 900.0]
+    assert page["blocks"][0].polygon == quad
+
+
+def test_geometry_absent_when_paddle_reports_nothing():
+    assert PipelineBackend._extract_result(_geometry_result())["geometry"] is None
+
+
+def test_geometry_without_warp_params_keeps_the_request_flag():
+    page = PipelineBackend._extract_result(
+        _geometry_result({"use_layout_deform": False})
+    )
+    assert page["geometry"] == {"rectify_requested": False, "warp_params": None}

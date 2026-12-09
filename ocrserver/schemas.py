@@ -235,6 +235,21 @@ class Block(BaseModel):
     )
 
 
+class PageGeometry(BaseModel):
+    """Report the page rectification SDM requested and what the layout model saw.
+
+    ``warp_params`` are PP-DocLayoutV4's page-level estimates, in PaddleX 3.8
+    order ``[roll_deg, quadrant_conf, shear_deg, kx, ky]``; a non-finite
+    estimate is ``null`` (Paddle skips rectification on it). Paddle decides
+    per page whether to rectify; block coordinates are never rectified.
+    """
+
+    rectify_requested: bool
+    warp_params: list[float | None] | None = Field(
+        default=None, min_length=5, max_length=5
+    )
+
+
 class PageResult(BaseModel):
     """Collect one page's OCR output or its isolated processing failure."""
 
@@ -246,6 +261,7 @@ class PageResult(BaseModel):
     images: list[str] | None = None
     image_names: list[str] | None = None
     error: str | None = None
+    geometry: PageGeometry | None = None
 
 
 class TokenUsage(BaseModel):

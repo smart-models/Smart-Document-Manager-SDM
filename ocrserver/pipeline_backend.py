@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import math
 import threading
 import time
 from collections.abc import Callable
@@ -53,6 +54,37 @@ def rectify_for(mode: str, dpi: int | None) -> bool:
     ``off`` never. Paddle still decides per page whether to apply it.
     """
     return mode == "on" or (mode == "auto" and dpi is None)
+
+
+def _geometry(res_data: dict, layout: Any) -> dict | None:
+    """Page rectification provenance from a PaddleX page result, or ``None``.
+
+    ``model_settings.use_layout_deform`` says whether rectification was
+    requested; ``layout_det_res.warp_params`` holds PP-DocLayoutV4's five
+    page estimates ``[roll_deg, quadrant_conf, shear_deg, kx, ky]``. Each
+    non-finite estimate becomes ``None`` so the response stays valid JSON;
+    any other shape is dropped rather than failing the page.
+    """
+    model_settings = res_data.get("model_settings")
+    requested = (
+        model_settings.get("use_layout_deform")
+        if isinstance(model_settings, dict)
+        else None
+    )
+    raw = layout.get("warp_params") if isinstance(layout, dict) else None
+    warp = None
+    if raw is not None:
+        try:
+            values = [float(value) for value in raw]
+        except (TypeError, ValueError):
+            values = []
+        if len(values) == 5:
+            warp = [value if math.isfinite(value) else None for value in values]
+        else:
+            logger.warning("ignoring malformed layout warp_params")
+    if requested is None and warp is None:
+        return None
+    return {"rectify_requested": bool(requested), "warp_params": warp}
 
 
 def _points(value: list) -> list[list[float]]:
@@ -357,6 +389,7 @@ class PipelineBackend:
             "images": images,
             "width": _page_dimension(res_data.get("width")),
             "height": _page_dimension(res_data.get("height")),
+            "geometry": _geometry(res_data, layout),
             "quality": {
                 "layout_score": None if score is None else round(score, 3),
                 "suspects": suspects,

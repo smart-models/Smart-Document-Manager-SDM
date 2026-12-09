@@ -41,6 +41,15 @@ class BlockPayload(ResponseModel):
     polygon: list[list[FiniteFloat]] | None = None
 
 
+class GeometryPayload(ResponseModel):
+    """Validate the requested page rectification and the layout warp estimates."""
+
+    rectify_requested: bool
+    warp_params: list[FiniteFloat | None] | None = Field(
+        default=None, min_length=5, max_length=5
+    )
+
+
 class PagePayload(ResponseModel):
     """Validate one page result or its isolated OCR failure."""
 
@@ -52,6 +61,7 @@ class PagePayload(ResponseModel):
     images: list[str] | None = None
     image_names: list[str] | None = None
     error: str | None = None
+    geometry: GeometryPayload | None = None
 
 
 class ParsePayload(ResponseModel):

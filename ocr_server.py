@@ -1553,6 +1553,7 @@ def create_app(
                             else None,
                             images=embedded_images,
                             image_names=image_names,
+                            geometry=result.get("geometry"),
                         )
                     )
                     PAGES_PROCESSED.inc()
