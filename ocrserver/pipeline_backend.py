@@ -15,7 +15,7 @@ from PIL import Image
 
 from ocrserver import quality
 from ocrserver.config import Settings
-from ocrserver.element_ocr import check_pixel_limit, upright_rgb
+from ocrserver.element_ocr import check_pixel_limit, strip_text_markers, upright_rgb
 from ocrserver.schemas import PIPELINE_VERSION, Block
 
 logger = logging.getLogger(__name__)
@@ -94,7 +94,9 @@ def normalize_blocks(raw_blocks: list[dict]) -> list[Block]:
             Block(
                 type=raw.get("block_label") or raw.get("label", "unknown"),
                 bbox=bbox,
-                content=raw.get("block_content", raw.get("content", "")) or "",
+                content=strip_text_markers(
+                    raw.get("block_content", raw.get("content", "")) or ""
+                ),
                 order=int(order) if order is not None else None,
                 block_id=raw.get("block_id"),
                 group_id=raw.get("group_id"),
@@ -306,10 +308,12 @@ class PipelineBackend:
         if isinstance(markdown_result, dict):
             # PaddleOCR-VL returns a MarkdownResult dict; the text is
             # under "markdown_texts".
-            markdown = markdown_result.get("markdown_texts", "") or ""
+            markdown = strip_text_markers(
+                markdown_result.get("markdown_texts", "") or ""
+            )
             markdown_images = markdown_result.get("markdown_images", {}) or {}
         else:
-            markdown = str(markdown_result)
+            markdown = strip_text_markers(str(markdown_result))
         raw_json = getattr(res, "json", {}) or {}
         res_data = raw_json.get("res", raw_json) if isinstance(raw_json, dict) else {}
         raw_blocks = res_data.get("parsing_res_list") or res_data.get("blocks", [])

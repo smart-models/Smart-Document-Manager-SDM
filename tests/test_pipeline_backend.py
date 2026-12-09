@@ -143,6 +143,29 @@ def test_contour_wins_over_quad():
     assert block.polygon == contour
 
 
+def test_block_content_and_markdown_drop_text_markers():
+    class Result:
+        markdown: ClassVar[dict] = {
+            "markdown_texts": "<|TEXT_START|>Totale 12,40<|TEXT_END|>",
+            "markdown_images": {},
+        }
+        json: ClassVar[dict] = {
+            "res": {
+                "parsing_res_list": [
+                    {
+                        "block_label": "text",
+                        "block_content": "<|TEXT_START|>Totale 12,40<|TEXT_END|>",
+                        "block_bbox": [1, 2, 30, 40],
+                    }
+                ]
+            }
+        }
+
+    page = PipelineBackend._extract_result(Result())
+    assert page["markdown"] == "Totale 12,40"
+    assert page["blocks"][0].content == "Totale 12,40"
+
+
 def test_extract_result_preserves_paddle_metadata_and_images():
     class Result:
         markdown: ClassVar[dict] = {

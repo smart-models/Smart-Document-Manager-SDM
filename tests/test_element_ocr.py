@@ -1,6 +1,17 @@
 """Verify spotting coordinate parsing and incomplete region handling."""
 
-from ocrserver.element_ocr import parse_spotting_boxes, parse_spotting_output
+import httpx
+
+from ocr_server import create_app
+from ocrserver.config import Settings
+from ocrserver.element_ocr import (
+    parse_spotting_boxes,
+    parse_spotting_output,
+    strip_text_markers,
+)
+from ocrserver.vllm_client import CompletionResult
+from test_mcp_schema import FakePipeline
+from test_mcp_tools import PNG
 
 
 def locs(*values):
@@ -124,3 +135,34 @@ def test_invalid_geometry_is_dropped_without_losing_valid_boxes():
         0,
         3,
     )
+
+
+def test_text_markers_are_removed_and_loc_tokens_kept():
+    assert strip_text_markers(
+        "<|TEXT_START|>Totale<|TEXT_END|>" + locs(1)
+    ) == "Totale" + locs(1)
+
+
+def test_text_without_markers_is_returned_unchanged():
+    assert strip_text_markers("a <b> |c| <|LOC_3|>") == "a <b> |c| <|LOC_3|>"
+
+
+async def test_ocr_route_returns_text_and_spotting_boxes_without_markers():
+    class MarkedRecognizer:
+        async def recognize(self, image, task, timeout):
+            text = "<|TEXT_START|>Totale<|TEXT_END|>"
+            if task == "spotting":
+                text += locs(1, 2, 5, 2, 5, 7, 1, 7)
+            return CompletionResult(text, "stop")
+
+    app = create_app(Settings(), FakePipeline(), MarkedRecognizer())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://test"
+    ) as client:
+        plain = await client.post("/ocr", json={"image_base64": PNG, "task": "ocr"})
+        spotted = await client.post(
+            "/ocr", json={"image_base64": PNG, "task": "spotting"}
+        )
+    assert plain.json()["result"] == "Totale"
+    assert spotted.json()["result"] == "Totale" + locs(1, 2, 5, 2, 5, 7, 1, 7)
+    assert len(spotted.json()["boxes"]) == 1

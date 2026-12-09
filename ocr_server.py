@@ -44,6 +44,7 @@ from ocrserver.element_ocr import (
     SPOTTING_UPSCALE_THRESHOLD,
     load_image_pages,
     parse_spotting_output,
+    strip_text_markers,
     preprocess_for_spotting,
 )
 from ocrserver.json_rag import build_json_rag, document_name
@@ -1721,7 +1722,7 @@ def create_app(
                 )
                 raise HTTPException(exc.status_code, detail={"code": code}) from exc
 
-            result = completion.text
+            result = strip_text_markers(completion.text)
             boxes, incomplete, invalid = (
                 parse_spotting_output(result) if task == "spotting" else (None, 0, 0)
             )

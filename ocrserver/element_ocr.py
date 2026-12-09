@@ -32,6 +32,19 @@ _BOX_RE = re.compile(
     r"\[\[(\d+(?:\.\d+)?),\s*(\d+(?:\.\d+)?),\s*(\d+(?:\.\d+)?),\s*(\d+(?:\.\d+)?)\]\]"
 )
 _LOC_RE = re.compile(r"<\|LOC_(\d+)\|>")
+# PaddleOCR-VL 1.8 adds <|TEXT_START|> and <|TEXT_END|> to its vocabulary
+# (added_tokens.json). They delimit recognized text in the model's protocol and
+# are never document content.
+_TEXT_MARKER_RE = re.compile(r"<\|TEXT_(?:START|END)\|>")
+
+
+def strip_text_markers(text: str) -> str:
+    """Remove the 1.8 TEXT delimiters, keeping literal text and LOC tokens.
+
+    Applied to every recognizer output SDM returns: /ocr results (before
+    spotting boxes are parsed), block content and page Markdown.
+    """
+    return _TEXT_MARKER_RE.sub("", text)
 
 
 def max_pixels_for_task(task: str) -> int:
