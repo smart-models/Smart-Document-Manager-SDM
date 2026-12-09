@@ -262,3 +262,21 @@ async def test_office_pdf_preview_errors_match_parse(converter):
         small, files={"file": ("r.docx", base64.b64decode(DOCX))}
     )
     assert large.status_code == 413
+
+
+async def test_office_input_is_parsed_with_its_rasterization_dpi(converter):
+    """A converted Office file is a PDF to the pipeline, so auto never rectifies it."""
+    from ocrserver.pipeline_backend import rectify_for
+
+    class DpiPipeline(FakePipeline):
+        async def parse_document(self, *args, dpi=None, **kwargs):
+            self.dpi = dpi
+            return await super().parse_document(*args, dpi=dpi, **kwargs)
+
+    pipeline = DpiPipeline()
+    settings = Settings(office_soffice_path="/opt/soffice", layout_rectify="auto")
+    app = create_app(settings, pipeline, FakeRecognizer())
+    response = await post(app, json={"document_base64": DOCX})
+    assert response.status_code == 200, response.text
+    assert pipeline.dpi == settings.parse_dpi
+    assert rectify_for(settings.layout_rectify, pipeline.dpi) is False

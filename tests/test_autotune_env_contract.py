@@ -321,3 +321,70 @@ def test_compose_passes_layout_rectify_to_ocr_api():
     assert "OCR_LAYOUT_RECTIFY: ${OCR_LAYOUT_RECTIFY:-}" in _ocr_api_service()
     template = (Path(__file__).resolve().parents[1] / ".env.example").read_text()
     assert re.search(r"^OCR_LAYOUT_RECTIFY=$", template, re.M)
+
+
+@pytest.mark.asyncio
+async def test_calibration_uses_the_served_policy(monkeypatch):
+    """Calibration rasterized PDFs carry their DPI, images none, as /parse does."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from ocrserver.pipeline_backend import PipelineBackend
+    from test_mcp_tools import PNG
+
+    class Recording:
+        def __init__(self):
+            self.kwargs = []
+
+        def predict_iter(self, arrays, **kwargs):
+            self.kwargs.append(kwargs)
+            for _ in arrays:
+                yield SimpleNamespace(markdown="expected", json={})
+
+        def predict(self, array, **kwargs):
+            self.kwargs.append(kwargs)
+            return [SimpleNamespace(markdown="expected", json={})]
+
+    async def fetch(_url):
+        return {"kv_cache_pct": 0.1, "preemption_total": 0}
+
+    async def monitor(_url, stop):
+        await stop.wait()
+        return {"peak_kv_cache_pct": 0.1, "preemption_total": 0, "samples": 1}
+
+    monkeypatch.setattr(
+        "ocrserver.pdf_utils.rasterize_pdf",
+        lambda raw, **kwargs: [np.zeros((4, 4, 3), dtype=np.uint8)],
+    )
+    monkeypatch.setattr(autotune_entrypoint, "_fetch_vllm_metrics", fetch)
+    monkeypatch.setattr(autotune_entrypoint, "_monitor_vllm_metrics", monitor)
+    import base64
+
+    settings = Settings(layout_rectify="auto")
+    paddle = Recording()
+    backend = PipelineBackend(settings, "http://unused", _pipeline=paddle)
+    await autotune_entrypoint._measure_workload(
+        backend,
+        {"vl_lanes": 1},
+        [
+            ("pdf", b"pdf", "expected"),
+            ("image", base64.b64decode(PNG), "expected"),
+        ],
+        settings.vllm_url,
+        settings,
+    )
+    await backend.aclose(1)
+    # Warm-up image, then the PDF (rasterized: not rectified), then the image.
+    assert [call["use_layout_deform"] for call in paddle.kwargs] == [True, False, True]
+
+
+def test_fingerprint_is_reused_for_the_same_rectify_mode_and_invalidated_when_it_changes(
+    monkeypatch,
+):
+    monkeypatch.setattr("ocrserver.autotune.fingerprint._source_digest", lambda: "same")
+    off = {"OCR_LAYOUT_RECTIFY": "off"}
+    assert build_fingerprint(None, off) == build_fingerprint(None, off)
+    assert build_fingerprint(None, off) != build_fingerprint(
+        None, {"OCR_LAYOUT_RECTIFY": "on"}
+    )

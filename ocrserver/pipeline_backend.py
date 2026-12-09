@@ -44,6 +44,17 @@ def to_bgr_ndarray(image: bytes | Image.Image | np.ndarray) -> np.ndarray:
         converted.close()
 
 
+def rectify_for(mode: str, dpi: int | None) -> bool:
+    """Whether to request PP-DocLayoutV4 page rectification for a page.
+
+    ``mode`` is ``Settings.layout_rectify``. ``dpi`` is the resolution a PDF
+    or converted Office page was rasterized at, ``None`` for an image
+    upload: ``auto`` requests rectification for images only, ``on`` always,
+    ``off`` never. Paddle still decides per page whether to apply it.
+    """
+    return mode == "on" or (mode == "auto" and dpi is None)
+
+
 def _points(value: list) -> list[list[float]]:
     """Vertices as ``[[x, y], ...]`` from pairs or a flat ``[x1, y1, x2, ...]``."""
     if value and not isinstance(value[0], (list, tuple)):
@@ -514,7 +525,13 @@ class PipelineBackend:
                     iterate = (
                         getattr(pipeline, "predict_iter", None) or pipeline.predict
                     )
-                    stream = iterate(arrays, temperature=0.0)
+                    stream = iterate(
+                        arrays,
+                        temperature=0.0,
+                        use_layout_deform=rectify_for(
+                            self._settings.layout_rectify, dpi
+                        ),
+                    )
                     # Pages are kept back only while more than REREAD_SECONDS of
                     # the budget are left. The timer ends that on its own, with
                     # no page needed to arrive: a stalled stream or a slow
@@ -672,7 +689,17 @@ class PipelineBackend:
                     arr = to_bgr_ndarray(image)
                     if abandoned.is_set():
                         return {"markdown": "", "blocks": []}
-                    results = list(pipeline.predict(arr, temperature=0.0))
+                    # A single page is always an image (calibration and
+                    # warm-up): no rasterization DPI.
+                    results = list(
+                        pipeline.predict(
+                            arr,
+                            temperature=0.0,
+                            use_layout_deform=rectify_for(
+                                self._settings.layout_rectify, None
+                            ),
+                        )
+                    )
                     if not results:
                         return {"markdown": "", "blocks": []}
                     return self._extract_result(results[0])

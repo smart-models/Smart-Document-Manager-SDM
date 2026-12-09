@@ -224,6 +224,8 @@ def build_fingerprint(gpu: GpuInfo | None, env: Mapping[str, str]) -> dict:
                 "vl_max_num_seqs",
                 "vllm_url",
                 "vllm_served_model",
+                # Rectification changes the crops the recognizer reads.
+                "layout_rectify",
             )
         },
         "source_digest": _source_digest(),

@@ -17,6 +17,7 @@ from ocrserver.pipeline_backend import (
     PipelineBackend,
     image_to_png_bytes,
     normalize_blocks,
+    rectify_for,
     to_bgr_ndarray,
 )
 
@@ -1042,3 +1043,56 @@ async def test_departed_caller_gets_no_second_reading():
 
     await backend.aclose(5)
     assert pipeline.rereads == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "dpi", "expected"),
+    [
+        ("auto", None, True),
+        ("auto", 250, False),
+        ("on", 250, True),
+        ("on", None, True),
+        ("off", None, False),
+        ("off", 250, False),
+    ],
+)
+def test_rectify_policy(mode, dpi, expected):
+    assert rectify_for(mode, dpi) is expected
+
+
+class RecordingPipeline:
+    """Record the keyword arguments of every Paddle predict call."""
+
+    def __init__(self):
+        self.kwargs = []
+
+    def predict_iter(self, arrays, **kwargs):
+        self.kwargs.append(kwargs)
+        for _ in arrays:
+            yield SimpleNamespace(markdown="page", json={})
+
+    def predict(self, array, **kwargs):
+        self.kwargs.append(kwargs)
+        return [SimpleNamespace(markdown="page", json={})]
+
+
+@pytest.mark.parametrize(("dpi", "expected"), [(None, True), (250, False)])
+async def test_parse_document_passes_the_policy_to_paddle(dpi, expected):
+    pipeline = RecordingPipeline()
+    backend = PipelineBackend(
+        Settings(layout_rectify="auto"), "http://unused", _pipeline=pipeline
+    )
+    image = np.zeros((4, 4, 3), dtype=np.uint8)
+    await backend.parse_document([image], 1, 5, 10, dpi=dpi)
+    assert pipeline.kwargs[0]["use_layout_deform"] is expected
+    await backend.aclose(1)
+
+
+async def test_parse_page_applies_the_image_policy():
+    pipeline = RecordingPipeline()
+    backend = PipelineBackend(
+        Settings(layout_rectify="auto"), "http://unused", _pipeline=pipeline
+    )
+    await backend.parse_page(np.zeros((4, 4, 3), dtype=np.uint8), 1, 5)
+    assert pipeline.kwargs[0]["use_layout_deform"] is True
+    await backend.aclose(1)

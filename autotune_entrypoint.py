@@ -245,6 +245,9 @@ async def _measure_workload(
                     settings.page_timeout,
                     settings.request_timeout,
                     close_images=True,
+                    # As /parse does: rasterized pages carry their DPI, which
+                    # also selects the served rectification policy.
+                    dpi=settings.parse_dpi,
                 )
                 if len(results) != len(pages) or not results:
                     raise ValueError("Calibration PDF returned incomplete pages")
