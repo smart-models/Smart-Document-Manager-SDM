@@ -1021,3 +1021,53 @@ test("progress polls never overlap", async ({ page }) => {
   release();
   await expect(page.locator("#parse-results")).toContainText("processing time");
 });
+
+// PP-DocLayoutV4 (PaddleOCR-VL 1.8) returns a quadrilateral per block in
+// `polygon`; 1.6 archives carry the rectangle alone. Both must draw on the
+// page, hover, select and filter alike.
+async function parseImageWith(page, pages) {
+  await openHealthyConsole(page);
+  await page.route("**/parse", route => route.fulfill({ json: { ...PARSE, pages } }));
+  // A real page image: a 1-pixel preview would shrink the overlay below hit testing.
+  await page.locator("#parse-file").setInputFiles(path.join(FIXTURES, "dense_page.png"));
+  await page.locator("#parse-run").click();
+  return page.locator("#parse-results .pv");
+}
+
+test("result viewer draws block polygons and falls back to bbox", async ({ page }) => {
+  const quad = [[12, 18], [380, 40], [376, 96], [8, 74]];
+  const viewer = await parseImageWith(page, [{
+    page: 1, width: 400, height: 200, markdown: "Totale\n\nBody",
+    geometry: { rectify_requested: true, warp_params: [4.0, 0.97, 0.3, 0.0, 0.0] },
+    blocks: [
+      { type: "text", bbox: [8, 18, 380, 96], polygon: quad, content: "Totale", order: 0 },
+      { type: "doc_title", bbox: [10, 120, 390, 180], content: "Body", order: 1 },
+    ],
+  }]);
+  const shape = viewer.locator('.pv-rect[data-index="0"]');
+  await expect(shape).toHaveCount(1);
+  expect(await shape.evaluate(node => node.tagName)).toBe("polygon");
+  expect(await shape.getAttribute("points")).toBe("12,18 380,40 376,96 8,74");
+  expect(await viewer.locator('.pv-rect[data-index="1"]').evaluate(node => node.tagName)).toBe("rect");
+
+  await shape.hover({ force: true });
+  await expect(shape).toHaveClass(/hot/);
+  await shape.click({ force: true });
+  await expect(viewer.getByRole("tab", { name: "blocks" })).toHaveAttribute("aria-selected", "true");
+  await viewer.locator('.pv-lchip[data-type="text"]').click();
+  await expect(viewer.locator(".pv-rect.filtered")).toHaveCount(1);
+  await expect(shape).toHaveClass(/filtered/);
+});
+
+test("result viewer keeps 1.6 archive rectangles without geometry", async ({ page }) => {
+  const viewer = await parseImageWith(page, [{
+    page: 1, width: 400, height: 200, markdown: "Body",
+    blocks: [{ type: "text", bbox: [10, 60, 390, 120], content: "Body", order: 0 }],
+  }]);
+  const shape = viewer.locator('.pv-rect[data-index="0"]');
+  expect(await shape.evaluate(node => node.tagName)).toBe("rect");
+  expect([await shape.getAttribute("x"), await shape.getAttribute("y")]).toEqual(["10", "60"]);
+  expect([await shape.getAttribute("width"), await shape.getAttribute("height")]).toEqual(["380", "60"]);
+  await shape.hover({ force: true });
+  await expect(shape).toHaveClass(/hot/);
+});
