@@ -25,7 +25,7 @@ but not perfect.
 Other fields, one line each:
 
 - page `width`/`height`: the raster size, the coordinate space of `bbox` and `polygon`;
-- block `polygon`: the region outline; `content_tokens`: tokens of `content`;
+- block `polygon`: outline (4 corners in 1.8; page `geometry`: see `block-types.md`); `content_tokens`: tokens of `content`;
 - page `images`/`image_names`: base64 crops, present only with `include_images`;
   names match the markdown `imgs/img_in_<tag>_box_…jpg` placeholders;
 - top-level `usage`: content tokens of parsed blocks, not model inference;

@@ -1,4 +1,6 @@
-# Block types (PP-DocLayoutV3 via PaddleOCR-VL 1.6)
+# Block types (PP-DocLayoutV4 via PaddleOCR-VL 1.8)
+
+The 25 tags are the same in PaddleOCR-VL 1.6 (PP-DocLayoutV3) archives: read both alike.
 
 The two warnings about how well a page was read are explained at the end.
 
@@ -68,3 +70,22 @@ also when its block was `kept`; both keys are missing from exports made before
 these checks).
 Before chunks are quoted as complete or loaded into a vector store, read the
 two lists and tell the user which pages they name.
+
+## Geometry of a page and its blocks
+
+`bbox` is the rectangle `[x1, y1, x2, y2]` and `polygon` the region outline, both in the
+pixels of the page the layout model received (`width`/`height`). PaddleOCR-VL 1.8 gives
+four corners: on a skewed or photographed page the polygon is the region and the
+rectangle around it also covers parts of neighbouring regions. 1.6 archives have no
+polygon or a contour.
+
+Page `geometry` (1.8 results; absent before) reports page straightening:
+
+- `rectify_requested`: whether the server asked the layout model to straighten the page
+  (the server setting decides; `auto` asks for image uploads only);
+- `warp_params`: the model's estimates `[roll_deg, quadrant_conf, shear_deg, kx, ky]`;
+  `null` marks a value that was not finite, in which case nothing was straightened.
+
+Straightening changes only the crops the recognizer read: `bbox` and `polygon` never
+move. When `rectify_requested` is false and `roll_deg` or `shear_deg` is large (a few
+degrees or more), say that the text of that photographed page may be less reliable.

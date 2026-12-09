@@ -762,7 +762,7 @@
       <p>Three ideas carry the whole pipeline: a page is a map of labelled regions, a model fills each region in, and <code>block_id</code> — not position — decides how to read it.</p>
     </div>
     <div class="concepts">
-      <article class="concept" data-reveal><div class="concept-top"><span>FIND THE REGIONS</span><span class="concept-icon" aria-hidden="true">▦</span></div><h3>Layout labels every region.</h3><p><code>PP-DocLayoutV3</code> scans each page image and returns labelled regions — text, titles, tables, figures, formulas, seals — each with a bounding box in raster pixels.</p><div class="concept-example"><strong>25 block types</strong> from body text to seals and page numbers.</div></article>
+      <article class="concept" data-reveal><div class="concept-top"><span>FIND THE REGIONS</span><span class="concept-icon" aria-hidden="true">▦</span></div><h3>Layout labels every region.</h3><p><code>PP-DocLayoutV4</code> scans each page image and returns labelled regions — text, titles, tables, figures, formulas, seals — each with a bounding box in raster pixels.</p><div class="concept-example"><strong>25 block types</strong> from body text to seals and page numbers.</div></article>
       <article class="concept" data-reveal><div class="concept-top"><span>FILL THE REGIONS</span><span class="concept-icon" aria-hidden="true">✎</span></div><h3>Recognition reads each block.</h3><p>The API crops every labelled region and PaddleOCR-VL on <code>vllm-paddleocr</code> turns it into text, an HTML table, a LaTeX formula or an image reference.</p><div class="concept-example"><strong>Per-block content</strong> lands back on the block, never loose text.</div></article>
       <article class="concept" data-reveal><div class="concept-top"><span>READ IN ORDER</span><span class="concept-icon" aria-hidden="true">≣</span></div><h3>block_id is the order.</h3><p>Read blocks in <code>block_id</code> order for every page. A <code>null</code> order is a label choice — captions, headers and tables still have a fixed place in <code>block_id</code>.</p><div class="concept-example"><strong>Never rebuild order</strong> from bounding-box coordinates.</div></article>
     </div>
@@ -797,14 +797,14 @@
           </div>
         </article>
         <article class="scene" id="scene-1" aria-labelledby="scene-title-1">
-          <div class="scene-copy"><span class="scene-number">02 / Find the regions</span><h3 id="scene-title-1">Layout draws<br>the boxes.</h3><p><code>PP-DocLayoutV3</code> scans the page image and returns regions with bounding boxes. At this stage nothing is text — the page is a map of rectangular areas to read.</p><span class="owner">ocr-api · layout detection on the GPU, beside vLLM</span><div class="scene-takeaway">A bounding box says where a region is, never what it says.</div></div>
+          <div class="scene-copy"><span class="scene-number">02 / Find the regions</span><h3 id="scene-title-1">Layout draws<br>the boxes.</h3><p><code>PP-DocLayoutV4</code> scans the page image and returns regions with four-corner boxes and their reading order. At this stage nothing is text — the page is a map of areas to read. On a photographed page it can also straighten each region before reading (<code>OCR_LAYOUT_RECTIFY</code>); the boxes stay on the received page.</p><span class="owner">ocr-api · layout detection on the GPU, beside vLLM</span><div class="scene-takeaway">A bounding box says where a region is, never what it says.</div></div>
           <div class="scene-art">
             <div class="page-sketch" data-enter><div class="page-block"><b>?</b><span>top band</span><small>bbox</small></div><div class="page-block"><b>?</b><span>title area</span><small>bbox</small></div><div class="page-block"><b>?</b><span>body column</span><small>bbox</small></div><div class="page-block"><b>?</b><span>grid region</span><small>bbox</small></div><div class="page-block"><b>?</b><span>bottom line</span><small>bbox</small></div></div>
             <p class="art-note" data-enter>Illustrative regions. Boxes arrive before any labels or content.</p>
           </div>
         </article>
         <article class="scene" id="scene-2" aria-labelledby="scene-title-2">
-          <div class="scene-copy"><span class="scene-number">03 / Label each region</span><h3 id="scene-title-2">One of 25 tags<br>per block.</h3><p>Each region receives a layout tag: <code>text</code>, <code>doc_title</code>, <code>table</code>, <code>figure_title</code>, <code>seal</code>, <code>header</code> and nineteen more. The label already decides whether the block gets an <code>order</code> or appears in Markdown.</p><span class="owner">ocr-api · PP-DocLayoutV3</span><div class="scene-takeaway">The label is a contract: it fixes order eligibility and markdown membership.</div></div>
+          <div class="scene-copy"><span class="scene-number">03 / Label each region</span><h3 id="scene-title-2">One of 25 tags<br>per block.</h3><p>Each region receives a layout tag: <code>text</code>, <code>doc_title</code>, <code>table</code>, <code>figure_title</code>, <code>seal</code>, <code>header</code> and nineteen more. The label already decides whether the block gets an <code>order</code> or appears in Markdown.</p><span class="owner">ocr-api · PP-DocLayoutV4</span><div class="scene-takeaway">The label is a contract: it fixes order eligibility and markdown membership.</div></div>
           <div class="scene-art">
             <div class="page-sketch" data-enter><div class="page-block"><b>b0</b><span>header</span><small>no order</small></div><div class="page-block"><b>b1</b><span>doc_title</span><small>order 1</small></div><div class="page-block"><b>b2</b><span>text</span><small>order 2</small></div><div class="page-block page-block--object"><b>b3</b><span>table + figure_title</span><small>no order</small></div><div class="page-block"><b>b4</b><span>footnote</span><small>no order</small></div><div class="page-block"><b>b5</b><span>text</span><small>order 3</small></div></div>
             <p class="art-note" data-enter>Illustrative labels. <code>order</code> is null by label for captions, headers, footers and page numbers.</p>
@@ -813,7 +813,7 @@
         <article class="scene" id="scene-3" aria-labelledby="scene-title-3">
           <div class="scene-copy"><span class="scene-number">04 / Fill each region</span><h3 id="scene-title-3">PaddleOCR-VL reads<br>block by block.</h3><p>The API crops each labelled region and sends it to <code>vllm-paddleocr</code>. Content lands back on its block: prose as text, tables as HTML with <code>rowspan</code>/<code>colspan</code>, formulas as LaTeX, images and seals as image references.</p><span class="owner">vllm-paddleocr · GPU vision-language inference</span><div class="scene-takeaway">Content stays attached to its block — the JSON never returns loose text.</div></div>
           <div class="scene-art">
-            <div class="model-runtime" data-enter><span class="art-label">On your NVIDIA GPU</span><strong>PaddleOCR-VL-1.6</strong><span class="tag">served as PaddleOCR-VL-0.9B · vLLM 0.32.0 · :8080</span></div>
+            <div class="model-runtime" data-enter><span class="art-label">On your NVIDIA GPU</span><strong>PaddleOCR-VL-1.8</strong><span class="tag">served as PaddleOCR-VL-0.9B · vLLM 0.32.0 · :8080</span></div>
             <div class="signal-grid"><div class="signal-box" data-enter><h4>▤ Crops in</h4><div class="vector-cells" aria-hidden="true"></div><p>Labelled regions dispatched within lane and inflight budgets</p></div><div class="signal-box sparse" data-enter><h4>✎ Content out</h4><p>Text, HTML tables, LaTeX in <code>$$ … $$</code>, and <code>imgs/img_in_*_box_…jpg</code> references for visual blocks.</p></div></div>
             <p class="art-note" data-enter>Illustrative shapes. Tables keep empty cells empty; formulas stay verbatim.</p>
           </div>
@@ -850,7 +850,7 @@
       <p class="sr-only" id="tour-announcement" role="status"></p>
     </div>
     <div class="player-footnote"><span id="motion-note">You control the pace. Nothing plays automatically.</span><span>Illustrative workflow · no requests are sent</span></div>
-    <details class="read-story" id="read-story"><summary>Prefer to read? The page in six sentences</summary><ol><li><strong>Rasterize.</strong> Every input becomes page images inside a per-page pixel budget and a page cap, in blocks of up to 24 pages; Office files are converted to PDF first.</li><li><strong>Detect.</strong> PP-DocLayoutV3 finds the regions and gives each a bounding box.</li><li><strong>Label.</strong> Each region receives one of 25 tags; the label decides order eligibility and Markdown membership.</li><li><strong>Recognize.</strong> PaddleOCR-VL reads each region and its content lands back on the block.</li><li><strong>Order.</strong> block_id numbers every block in reading order; captions and footnotes link to their objects by adjacency and label.</li><li><strong>Render.</strong> JSON keeps the full structure with warnings and page errors; Markdown renders the same blocks for reading.</li></ol></details>
+    <details class="read-story" id="read-story"><summary>Prefer to read? The page in six sentences</summary><ol><li><strong>Rasterize.</strong> Every input becomes page images inside a per-page pixel budget and a page cap, in blocks of up to 24 pages; Office files are converted to PDF first.</li><li><strong>Detect.</strong> PP-DocLayoutV4 finds the regions and gives each a bounding box.</li><li><strong>Label.</strong> Each region receives one of 25 tags; the label decides order eligibility and Markdown membership.</li><li><strong>Recognize.</strong> PaddleOCR-VL reads each region and its content lands back on the block.</li><li><strong>Order.</strong> block_id numbers every block in reading order; captions and footnotes link to their objects by adjacency and label.</li><li><strong>Render.</strong> JSON keeps the full structure with warnings and page errors; Markdown renders the same blocks for reading.</li></ol></details>
   </section>
 </div>
 
@@ -984,7 +984,7 @@ signature line.</pre>
     </div>
     <div class="table-scroll">
       <table class="block-table">
-        <caption>Layout tags from PP-DocLayoutV3 via PaddleOCR-VL 1.6 — as documented in the smart-document-reader skill. Unknown tags pass through unchanged; report them with their tag.</caption>
+        <caption>Layout tags from PP-DocLayoutV4 via PaddleOCR-VL 1.8 (the same 25 tags as 1.6) — as documented in the smart-document-reader skill. Unknown tags pass through unchanged; report them with their tag.</caption>
         <thead><tr><th scope="col">Label</th><th scope="col">What it is</th><th scope="col">order</th><th scope="col">markdown</th><th scope="col">How to read it</th></tr></thead>
         <tbody>
           <tr><th scope="row"><code>abstract</code></th><td data-label="What it is">Abstract</td><td data-label="order">numbered</td><td data-label="markdown">yes</td><td data-label="How to read it">Typed section before the body, in papers.</td></tr>
@@ -1034,7 +1034,7 @@ signature line.</pre>
         <div class="concept-example"><strong>Owner of warnings</strong> — check <code>warnings[]</code> and <code>pages[i].error</code> first.</div>
       </article>
       <article>
-        <span class="eyebrow">PP-DocLayoutV3 · pipeline backend</span>
+        <span class="eyebrow">PP-DocLayoutV4 · pipeline backend</span>
         <h3>Layout runs on the API side</h3>
         <p>Region detection and labelling happen inside the OCR API's pipeline, not on the model server. The 25 tags and every bounding box come from this stage.</p>
         <div class="concept-example"><strong>A map, not a reading</strong> — regions exist before any content.</div>

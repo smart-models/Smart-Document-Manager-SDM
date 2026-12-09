@@ -23,7 +23,7 @@ Client / Console / MCP ──► ocr_server.py + ocrserver/ (FastAPI, :8020) ─
 
 1. **Document parsing (`/parse`)** — validate PDF, image, or Office/OpenDocument
    bytes, convert Office files via headless LibreOffice, rasterize PDF pages
-   within pixel budgets, run layout analysis (`PP-DocLayoutV3`, on the GPU via
+   within pixel budgets, run layout analysis (`PP-DocLayoutV4`, on the GPU via
    `paddlepaddle-gpu`, capped by `OCR_LAYOUT_GPU_MEMORY_MB`) and
    block recognition against `vllm-paddleocr`, normalize Markdown/tables, and
    optionally build `json_rag` structure.
@@ -100,7 +100,7 @@ Client / Console / MCP ──► ocr_server.py + ocrserver/ (FastAPI, :8020) ─
 | [`../autotune_entrypoint.py`](../autotune_entrypoint.py) | Container entrypoint: runs or reuses `autotune/` calibration, then `os.execvp` into Uvicorn | Pre-start calibration lifecycle or vLLM metric polling changes |
 | `config.py` | `Settings` dataclass, validation invariants, and environment/profile precedence | Any `OCR_*` or `MAX_FILE_BYTES` setting is added or changed |
 | `schemas.py` | Pydantic request/response models (`ParseJsonRequest`, `ParseResponse`, `OcrJsonRequest`, `OcrResponse`), warning builders, OpenAPI multipart helpers | Public REST JSON contracts or task enums change |
-| `pipeline_backend.py` | `PipelineBackend`: orchestrates `PP-DocLayoutV3` layout detection, reading order, crop dispatch to `vllm-paddleocr`, and page assembly | Layout-to-VLM orchestration or concurrency lanes change |
+| `pipeline_backend.py` | `PipelineBackend`: orchestrates `PP-DocLayoutV4` layout detection (quadrilaterals, reading order, optional page rectification chosen per call by `rectify_for`), crop dispatch to `vllm-paddleocr`, and page assembly | Layout-to-VLM orchestration or concurrency lanes change |
 | `quality.py` | Pure rules that mark a badly read page or block: layout score, reading-loop signs on table and list blocks, the second reading's size and its acceptance check; thresholds are constants with their evidence named | A `layout_low_confidence` or `table_suspect` rule or threshold changes |
 | `vllm_client.py` | Async OpenAI-compatible client for `vllm-paddleocr`, circuit breaker, retries, and token usage extraction | Upstream vLLM request parameters or circuit-breaker rules change |
 | `element_ocr.py` | Image decoding, DecompressionBomb/multiframe guards, spotting upscaling/parsing, and element task prompts | `/ocr` image handling or spotting coordinates change |
@@ -164,7 +164,9 @@ descriptions live in [`.env.example`](../.env.example) and
   `OCR_VLLM_URL`, `OCR_VLLM_SERVED_MODEL`, `OCR_VLLM_MODEL_REVISION`.
 - **Reading quality**: `OCR_TABLE_REREAD` (empty in the template; the default,
   `true`, is set in `config.py` alone) reads a looping table or list block a
-  second time; `false` only warns.
+  second time; `false` only warns. `OCR_LAYOUT_RECTIFY` (`auto`, `on` or `off`;
+  empty in the template, default `off` in `config.py`) requests PP-DocLayoutV4
+  page rectification for image uploads only, for every page, or never.
 - **S3 storage (`OCR_STORAGE_*`, `OCR_S3_*`)**: `OCR_STORAGE_ENABLED`,
   `OCR_STORAGE_BROWSER_ENABLED`, `OCR_S3_ENDPOINT`, `OCR_S3_BUCKET`, writer and
   browser credentials.
@@ -196,6 +198,17 @@ descriptions live in [`.env.example`](../.env.example) and
   accepted, without looking up that snapshot; PaddleOCR-VL 1.6 and 1.8 share
   that file, so archives of either version chunk on a server running the other.
   Anything else is `422 tokenizer_mismatch`.
+- **Block geometry stays in the received page's pixels; rectification only
+  straightens the crops.** `bbox` is always the rectangle `[x1, y1, x2, y2]`;
+  `polygon` is the PP-DocLayoutV4 quadrilateral (or a contour when Paddle
+  gives one). With `OCR_LAYOUT_RECTIFY` requesting it for a page (`auto`: image
+  uploads only), Paddle decides per page whether to rotate or warp each region
+  crop before recognition; coordinates are never transformed. Each page reports
+  `geometry`: `rectify_requested` and the five layout estimates `warp_params`
+  (`[roll_deg, quadrant_conf, shear_deg, kx, ky]`, non-finite values `null`),
+  or `null` when Paddle reports neither. A suspect block's second reading
+  (`OCR_TABLE_REREAD`) uses the same orientation and rectification decision
+  as the first.
 - **Per-page failures do not crash `/parse`.** If one page times out or fails VLM
   recognition, `/parse` records a structured page error and warning while
   returning results for the remaining pages.
@@ -361,8 +374,11 @@ always include `tests/test_mcp_coverage.py` and `tests/test_mcp_schema.py`.
   `SMART_DOCUMENT_MANAGER_VERSION` default in the `Dockerfile` must equal it:
   enforced by `tests/test_release_version.py`. Changing it changes the autotune
   `source_digest`, so the next start after the upgrade recalibrates once.
-- Model revision default `DEFAULT_MODEL_REVISION` (`c5630abae1d940eafe0697512a0325494b02ab42`)
-  in `ocrserver/autotune/tiers.py` matches `compose.yml` and `.env.example`.
+- The served model is pinned once, as `DEFAULT_MODEL_REPO` (`PaddlePaddle/PaddleOCR-VL-1.8`)
+  and `DEFAULT_MODEL_REVISION` (`104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5`) in
+  `ocrserver/autotune/tiers.py`; `compose.yml` passes `OCR_VLLM_MODEL_REVISION`
+  empty to both services, which resolve it to that default
+  (`tests/test_autotune_env_contract.py`).
 - `ocrserver/chunking/rag.schema.json` and `tests/fixtures/ocr-rag-chunks.schema.json`
   stay synchronized with `ocr_mcp/rag.schema.json`: enforced by
   `tests/test_chunk_contract.py` and `tests/test_chunk_mcp.py`.

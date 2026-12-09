@@ -179,11 +179,16 @@ def register(mcp: MCPServer, ctx: ToolContext) -> None:
                 "global_block_id": int|null, "global_group_id": int|null,
                 "polygon": list|null}]|null,
               "images": [str]|null, "image_names": [str]|null,
-              "error": str|null}], "model_name": str, "pipeline_version": str,
+              "error": str|null, "geometry": {"rectify_requested": bool,
+                "warp_params": [float|null]|null}|null}],
+              "model_name": str, "pipeline_version": str,
               "processing_time_ms": float, "warnings": [{"code": str,
                 "severity": str, "message": str, "target": dict|null,
                 "details": dict|null}], "usage": dict, "json_rag": dict|null}
-            Page numbers are 1-based; bbox uses raster page coordinates.
+            Page numbers are 1-based; bbox and polygon (four corners from
+            PaddleOCR-VL 1.8) use raster page coordinates, never rectified.
+            geometry reports the server's page-straightening request and the
+            layout estimates [roll_deg, quadrant_conf, shear_deg, kx, ky].
             usage counts content tokens of parsed blocks, not model inference;
             json_rag is null unless requested.
             images are base64 figure crops, paired with image_names. A 200

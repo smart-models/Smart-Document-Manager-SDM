@@ -71,7 +71,8 @@ are MCP calls (`name` plus `arguments`) with concrete values.
 ```
 
 1. Confirm the image is the element. A page with several regions needs
-   `ocr_parse_document` instead.
+   `ocr_parse_document` instead, and so does a photographed page or receipt,
+   even skewed: only the layout pipeline can straighten it before reading.
 2. Call `ocr_recognize_image` with one source and task `ocr`, `table`, `formula`,
    `chart`, `spotting` or `seal`.
 3. Keep the returned markup. Spotting LOC boxes are normalised 0–1000 units, not

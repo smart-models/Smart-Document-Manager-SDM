@@ -768,7 +768,7 @@
           </div>
         </article>
         <article class="scene" id="scene-2" aria-labelledby="scene-title-2">
-          <div class="scene-copy"><span class="scene-number">03 / Find the regions</span><h3 id="scene-title-2">Layout detection<br>labels every block.</h3><p><code>PP-DocLayoutV3</code> scans each page image and returns labelled regions — text, titles, tables, figures, formulas, seals — each with a bounding box in raster pixels.</p><span class="owner">ocr-api · layout detection on the GPU, beside vLLM</span><div class="scene-takeaway">Blocks are a map of regions, not yet text. Recognition comes next.</div></div>
+          <div class="scene-copy"><span class="scene-number">03 / Find the regions</span><h3 id="scene-title-2">Layout detection<br>labels every block.</h3><p><code>PP-DocLayoutV4</code> scans each page image and returns labelled regions — text, titles, tables, figures, formulas, seals — each with a bounding box in raster pixels.</p><span class="owner">ocr-api · layout detection on the GPU, beside vLLM</span><div class="scene-takeaway">Blocks are a map of regions, not yet text. Recognition comes next.</div></div>
           <div class="scene-art">
             <div class="page-sketch" data-enter><div class="page-block"><b>b0</b><span>header</span><small>bbox · no order</small></div><div class="page-block"><b>b1</b><span>doc_title</span><small>bbox · order 1</small></div><div class="page-block"><b>b2</b><span>text</span><small>bbox · order 2</small></div><div class="page-block page-block--object"><b>b3</b><span>table + figure_title</span><small>bbox · no order</small></div><div class="page-block"><b>b4</b><span>text</span><small>bbox · order 3</small></div></div>
             <p class="art-note" data-enter>Illustrative labels. 25 block types exist; captions, headers and footers carry no <code>order</code>.</p>
@@ -777,7 +777,7 @@
         <article class="scene" id="scene-3" aria-labelledby="scene-title-3">
           <div class="scene-copy"><span class="scene-number">04 / Read each region</span><h3 id="scene-title-3">PaddleOCR-VL reads<br>block by block.</h3><p>The API crops each labelled region and sends it to <code>vllm-paddleocr</code>. Slot and memory budgets bound how many elements recognize at once; lanes bound parse concurrency.</p><span class="owner">vllm-paddleocr · GPU vision-language inference</span><div class="scene-takeaway">/ocr focused tasks share the same GPU under dedicated slot and memory budgets.</div></div>
           <div class="scene-art">
-            <div class="model-runtime" data-enter><span class="art-label">On your NVIDIA GPU</span><strong>PaddleOCR-VL-1.6</strong><span class="tag">served as PaddleOCR-VL-0.9B · vLLM 0.32.0 · :8080</span></div>
+            <div class="model-runtime" data-enter><span class="art-label">On your NVIDIA GPU</span><strong>PaddleOCR-VL-1.8</strong><span class="tag">served as PaddleOCR-VL-0.9B · vLLM 0.32.0 · :8080</span></div>
             <div class="signal-grid"><div class="signal-box" data-enter><h4>▤ Crops in</h4><div class="vector-cells" aria-hidden="true"></div><p>Labelled regions dispatched within lane and inflight budgets</p></div><div class="signal-box sparse" data-enter><h4>✎ Text out</h4><p>Markdown text, HTML tables with rowspan/colspan, LaTeX formulas, chart and seal descriptions — per block, with 413 (size or pixel budget), 429 (rate limit) and 503 (<code>shutting_down</code>, or <code>backend_unavailable</code> while the vLLM circuit breaker is open) pressure signals instead of unbounded queues.</p></div></div>
             <p class="art-note" data-enter>Admission defaults: 32 element slots, 512 MiB shared element memory.</p>
           </div>
@@ -812,7 +812,7 @@
       <p class="sr-only" id="tour-announcement" role="status"></p>
     </div>
     <div class="player-footnote"><span id="motion-note">You control the pace. Nothing plays automatically.</span><span>Illustrative workflow · no requests are sent</span></div>
-    <details class="read-story" id="read-story"><summary>Prefer to read? The pipeline in six sentences</summary><ol><li><strong>Submit.</strong> A document reaches <code>POST /parse</code> through the console, REST or an MCP tool — one endpoint, one contract.</li><li><strong>Validate.</strong> The API enforces byte, page and per-page pixel limits, converts Office files with LibreOffice and rasterizes PDF pages.</li><li><strong>Layout.</strong> PP-DocLayoutV3 labels every region with a type and a bounding box.</li><li><strong>Recognize.</strong> PaddleOCR-VL on the GPU reads each region under slot and memory budgets.</li><li><strong>Assemble.</strong> Content lands on blocks in block_id reading order, with Markdown and warnings.</li><li><strong>Deliver.</strong> JSON and Markdown return in the response; an optional S3 profile archives outputs, and /chunk builds RAG chunks later on CPU.</li></ol></details>
+    <details class="read-story" id="read-story"><summary>Prefer to read? The pipeline in six sentences</summary><ol><li><strong>Submit.</strong> A document reaches <code>POST /parse</code> through the console, REST or an MCP tool — one endpoint, one contract.</li><li><strong>Validate.</strong> The API enforces byte, page and per-page pixel limits, converts Office files with LibreOffice and rasterizes PDF pages.</li><li><strong>Layout.</strong> PP-DocLayoutV4 labels every region with a type and a bounding box.</li><li><strong>Recognize.</strong> PaddleOCR-VL on the GPU reads each region under slot and memory budgets.</li><li><strong>Assemble.</strong> Content lands on blocks in block_id reading order, with Markdown and warnings.</li><li><strong>Deliver.</strong> JSON and Markdown return in the response; an optional S3 profile archives outputs, and /chunk builds RAG chunks later on CPU.</li></ol></details>
   </section>
 </div>
 
@@ -834,7 +834,7 @@
         <span class="eyebrow">Container · vllm-paddleocr</span>
         <h3>vLLM · 8081 on the host</h3>
         <p>The GPU model server serves PaddleOCR-VL through an OpenAI-compatible API. Compose uses port 8080 internally; the host port exposes its API and docs.</p>
-        <div class="concept-example"><strong>NVIDIA GPU required</strong> · vLLM 0.32.0 · model revision pinned to <code>c5630aba</code>.</div>
+        <div class="concept-example"><strong>NVIDIA GPU required</strong> · vLLM 0.32.0 · model revision pinned to <code>104b2c07</code>.</div>
       </article>
       <article class="service--accent">
         <span class="eyebrow">Container · smart-document-mcp · service ocr-mcp</span>

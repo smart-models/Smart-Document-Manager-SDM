@@ -1,8 +1,8 @@
 """Element-level task prompts, spotting preprocessing, and box parsing.
 
-Preprocessing rules follow the PaddleOCR-VL-1.6 model card exactly. The task
+Preprocessing rules follow the PaddleOCR-VL-1.8 model card exactly. The task
 prompts and preprocessing rules come from that card,
-https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6, published by
+https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8, published by
 PaddlePaddle under the Apache License 2.0 (see NOTICE).
 """
 
@@ -144,7 +144,7 @@ def parse_spotting_boxes(text: str) -> list[list[float]]:
 def parse_spotting_output(text: str) -> tuple[list[list[float]], int, int]:
     """Extract [x1,y1,x2,y2] boxes from spotting output.
 
-    PaddleOCR-VL-1.6 emits one text region per line followed by 8 <|LOC_n|>
+    PaddleOCR-VL emits one text region per line followed by 8 <|LOC_n|>
     tokens (quadrilateral corners); the box is the axis-aligned envelope of
     the quad in normalized 0-1000 LOC units, not original-image pixels.
     Legacy [[x1,y1,x2,y2]] rectangles retain their original coordinate values.

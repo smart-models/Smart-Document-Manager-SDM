@@ -13,7 +13,7 @@
 for the `vllm-paddleocr` service. At container start it probes the visible
 NVIDIA GPU, selects memory/concurrency/dtype parameters, writes an atomic
 hardware manifest to the shared `ocr-runtime-profile` volume, and `os.execvp`s
-`vllm serve` for `PaddlePaddle/PaddleOCR-VL-1.6`.
+`vllm serve` for `PaddlePaddle/PaddleOCR-VL-1.8`.
 
 **What it is not:** the OCR pipeline or HTTP coordinator (`ocrserver/` owns
 layout detection, reading order, and API budgets). It does not run calibration
@@ -34,7 +34,7 @@ runs in the `ocr-api` container after `vllm-paddleocr` becomes healthy.
    Memory uses estimated weights/runtime/KV needs capped by free VRAM; max
    sequences is 16 below 16 GiB, 32 from 16 GiB and 64 from 24 GiB.
 3. **Immutable model revision pin.** `DEFAULT_MODEL_REVISION`
-   (`c5630abae1d940eafe0697512a0325494b02ab42`) is passed to `--revision` so a
+   (`104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5`) is passed to `--revision` so a
    cold start never pulls a moving upstream branch.
 4. **Trusted per-request multimodal kwargs.** The generated command includes
    `--trust-request-mm-kwargs` because `ocrserver/vllm_client.py` sends
@@ -141,9 +141,10 @@ docker build --check -f Dockerfile.vllm .
 
 ## Invariants
 
-- `MODEL = "PaddlePaddle/PaddleOCR-VL-1.6"` and `DEFAULT_MODEL_REVISION` remain
-  pinned and synchronized across `vllm/stage1_entrypoint.py`,
-  `ocrserver/autotune/tiers.py`, `compose.yml`, and `.env.example`.
+- `DEFAULT_MODEL_REPO` and `DEFAULT_MODEL_REVISION` are defined once, in
+  `ocrserver/autotune/tiers.py`; `vllm/stage1_entrypoint.py` imports them
+  (`MODEL` is an alias), and `compose.yml` and `.env.example` pass the revision
+  through empty so `vllm-paddleocr` and `ocr-api` resolve the same snapshot.
 - `Dockerfile.vllm` remains digest-pinned and verified against
   `requirements/inventory.json` by `tests/test_dependency_inventory.py`.
 

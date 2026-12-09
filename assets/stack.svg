@@ -213,7 +213,7 @@
   <use href="#chip-icon" x="100" y="627" color="#cfe6ff"/>
   <text x="152" y="639" class="heading" font-size="26" letter-spacing="-.4">PaddleOCR-VL Server</text>
   <text x="152" y="662" class="mono" fill="#a4c6e6">vllm-paddleocr</text>
-  <text x="152" y="688" class="body" style="font-size: 14px">Local GPU VLM · PaddleOCR-VL-1.6 · Stage-1 hardware tiering</text>
+  <text x="152" y="688" class="body" style="font-size: 14px">Local GPU VLM · PaddleOCR-VL-1.8 · Stage-1 hardware tiering</text>
   <rect x="656" y="620" width="68" height="26" rx="8" fill="#0b2038" stroke="#3a628c"/>
   <text x="690" y="638" text-anchor="middle" class="mono blue">:8081</text>
   <text x="724" y="662" text-anchor="end" class="small">3 VRAM tiers · &lt;16 / 16 / 24 GB</text>

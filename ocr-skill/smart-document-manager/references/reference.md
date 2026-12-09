@@ -150,10 +150,13 @@ existed). Its chunks carry no mark: read the two lists before loading chunks
 into a vector store.
 
 Each page has `page` (1-based) and nullable `width`, `height` (raster size, the
-coordinate space of `bbox`), `markdown`, `blocks`, `images`, `image_names` and
-`error`. Each block has `type`, `bbox`, `content`, `content_tokens`, and
-nullable `order`, `block_id`, `group_id`, `global_block_id`, `global_group_id`,
-`polygon`. Unknown block types pass through and must not be discarded. `images`
+coordinate space of `bbox`), `markdown`, `blocks`, `images`, `image_names`,
+`error` and `geometry` (`rectify_requested` and the layout model's five
+`warp_params`, or `null`; the server's `OCR_LAYOUT_RECTIFY` decides the
+request, never the caller). Each block has `type`, `bbox`, `content`,
+`content_tokens`, and nullable `order`, `block_id`, `group_id`,
+`global_block_id`, `global_group_id`, `polygon` (the region's four corners
+from PaddleOCR-VL 1.8; `bbox` is their enclosing rectangle). Unknown block types pass through and must not be discarded. `images`
 are base64 PNG crops paired with `image_names`, not full-page renders. With
 archiving on, read single crops from the archive's `images/` files with
 `ocr_download_storage_file`, which returns them as images, instead of setting
