@@ -4,13 +4,15 @@ Pure rules over what PaddleOCR-VL returns: no model, no I/O. They mark a page
 whose layout boxes all scored low, and a table or list block that the reading
 model looped on until its token cap, which PaddleX then cuts to a stub.
 
-Every threshold was measured on 13,860 Federal Register pages parsed at 200 dpi
-(31 looping blocks, 66 healthy ones read again, 1,198 healthy stored ones). The
-evidence, with the scripts that reproduce each figure, is kept outside this
-repository in the 3S workspace:
+Every threshold but ``LAYOUT_SCORE_MIN`` was measured on 13,860 Federal
+Register pages parsed at 200 dpi (31 looping blocks, 66 healthy ones read
+again, 1,198 healthy stored ones). That evidence, with the scripts that
+reproduce each figure, is kept outside this repository in the 3S workspace:
 ``docs/benchmark-federal-register/ocr-diagnosis-2026-11-13/`` and its
-``probe-2026-11-14/`` folder. They are constants, not settings, until a second
-corpus disagrees with them.
+``probe-2026-11-14/`` folder. ``LAYOUT_SCORE_MIN`` was measured again for
+PP-DocLayoutV4 on OmniDocBench; that record is the gitignored
+``docs/verification/paddleocr-vl-1.8/layout-scores.md``. They are constants,
+not settings, until a second corpus disagrees with them.
 """
 
 from __future__ import annotations
@@ -21,9 +23,12 @@ import statistics
 from collections import Counter
 from collections.abc import Iterable, Sequence
 
-# Median score of the layout boxes under which a page loses text: 0 of 101
-# healthy pages fall below it (their lowest is 0.58).
-LAYOUT_SCORE_MIN = 0.5
+# Median score of the layout boxes under which a page loses text. Measured
+# again for PP-DocLayoutV4 (PaddleOCR-VL 1.8) on the 146 OmniDocBench tuning
+# pages read through the PDF path at 250 dpi: 0 of 134 healthy pages (text edit
+# distance <= 0.1) fall below it (their lowest is 0.554). Under PP-DocLayoutV3
+# the Federal Register pages gave 0.5 (0 of 101 below, lowest 0.58).
+LAYOUT_SCORE_MIN = 0.55
 # Running heads, folios and footers score high even on a page whose body does not.
 MARGINAL_LABELS = frozenset({"number", "header", "footer"})
 

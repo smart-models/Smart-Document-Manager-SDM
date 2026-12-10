@@ -117,7 +117,7 @@ Two warnings report how well a page was read, each with
 `target={"field":"page","index":<0-based>}`; neither sets a page `error`:
 
 - `layout_low_confidence`: the page's layout boxes scored low
-  (`details.layout_score` under `details.threshold`, 0.5). When the layout fails
+  (`details.layout_score` under `details.threshold`, 0.55). When the layout fails
   this way about half of the page's text is left out; a dense page of many small
   blocks can also score low and be complete. A reason to check the page.
 - `table_suspect`: a table or list block (`details.block_id`, `block_type`) was

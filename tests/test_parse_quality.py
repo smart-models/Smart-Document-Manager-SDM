@@ -90,8 +90,19 @@ async def test_low_layout_score_is_a_page_warning():
     assert warning["code"] == "layout_low_confidence"
     assert warning["severity"] == "warning"
     assert warning["target"] == {"field": "page", "index": 0}
-    assert warning["details"] == {"layout_score": 0.34, "threshold": 0.5}
+    assert warning["details"] == {"layout_score": 0.34, "threshold": 0.55}
     assert "Page 1" in warning["message"]
+
+
+@pytest.mark.parametrize(("score", "warned"), [(0.549, True), (0.55, False)])
+async def test_layout_threshold_is_the_pp_doclayoutv4_one(score, warned):
+    # 0.55: the lowest healthy PP-DocLayoutV4 page of the OmniDocBench tuning
+    # split scored 0.554 (docs/verification/paddleocr-vl-1.8/layout-scores.md).
+    quality = {"layout_score": score, "suspects": []}
+    body = (await parse_pdf(app(quality), 1)).json()
+
+    codes = [warning["code"] for warning in body["warnings"]]
+    assert (codes == ["layout_low_confidence"]) is warned
 
 
 async def test_unknown_layout_score_is_not_a_warning():
