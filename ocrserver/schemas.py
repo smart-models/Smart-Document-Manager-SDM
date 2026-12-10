@@ -977,10 +977,16 @@ class RagOrderSummary(RagOutputModel):
     conflicting_pages: list[RagPositive]
 
 
+# Chunker versions whose output SDM reads: 1.1 (release 1.0.x) and 1.2, which
+# divides a table of contents between rows. Stored json_rag of either stays
+# valid; the chunker itself writes ocrserver.chunking.types.VERSION.
+ChunkerVersion = Literal["structural-dp-v1.1", "structural-dp-v1.2"]
+
+
 class RagAlgorithmProfile(RagOutputModel):
     """Record deterministic packing and overlap candidate bounds for the chunker."""
 
-    name: Literal["structural-dp-v1.1"]
+    name: ChunkerVersion
     max_reach: Literal[128]
     max_candidates: Literal[16]
     overlap_candidates: Literal[16]
@@ -1029,7 +1035,7 @@ class RagChunk(RagOutputModel):
     overlap_token_count: RagInteger = 0
     source_fingerprint: RagHash | None = None
     tokenizer: RagTokenizer | None = None
-    chunker_version: Literal["structural-dp-v1.1"] | None = None
+    chunker_version: ChunkerVersion | None = None
     policy_hash: RagHash | None = None
     source_id: RagNonempty | None = None
     lang: Annotated[str, Field(pattern=r"^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$")] | None = (

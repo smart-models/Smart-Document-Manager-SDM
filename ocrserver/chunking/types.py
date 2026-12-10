@@ -10,7 +10,7 @@ from .errors import ChunkError
 from .text import normalize_text
 
 
-VERSION = "structural-dp-v1.1"
+VERSION = "structural-dp-v1.2"
 PROFILE = {
     "name": VERSION,
     "max_reach": 128,

@@ -52,3 +52,39 @@ def test_chunker_output_rejects_an_unknown_repository():
     with pytest.raises(ChunkError) as raised:
         validate_output(payload)
     assert raised.value.code == "invalid_structure"
+
+
+def _example_with_version(version: str) -> dict:
+    """The normative example relabelled to one chunker version."""
+    payload = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+    for chunk in payload["chunks"]:
+        chunk["chunker_version"] = version
+        if chunk.get("document_context"):
+            chunk["document_context"]["algorithm_profile"]["name"] = version
+    return payload
+
+
+def test_the_chunker_emits_version_1_2():
+    # 1.2 divides a table of contents between rows under preserve_tables.
+    from ocrserver.chunking.types import PROFILE, VERSION
+
+    assert VERSION == "structural-dp-v1.2"
+    assert PROFILE["name"] == VERSION
+    payload = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+    assert {chunk["chunker_version"] for chunk in payload["chunks"]} == {VERSION}
+
+
+@pytest.mark.parametrize("version", ["structural-dp-v1.1", "structural-dp-v1.2"])
+def test_archives_of_either_chunker_version_validate(version):
+    from ocrserver.schemas import RagChunk
+
+    payload = _example_with_version(version)
+    validate_output(payload)
+    for chunk in payload["chunks"]:
+        assert RagChunk.model_validate(chunk).chunker_version == version
+
+
+def test_an_unknown_chunker_version_is_rejected():
+    with pytest.raises(ChunkError) as raised:
+        validate_output(_example_with_version("structural-dp-v9.9"))
+    assert raised.value.code == "invalid_structure"

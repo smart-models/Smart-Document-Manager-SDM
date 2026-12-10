@@ -737,7 +737,7 @@
       <article class="concept" data-reveal><div class="concept-top"><span>THE SECTION AWARENESS</span><span class="concept-icon" aria-hidden="true">§</span></div><h3>Chunks carry their context.</h3><p>Each chunk keeps its <code>section_id</code>, <code>section</code> title and <code>section_path</code>, plus repeated titles and headers inside its token count. A chunk answers "which part of the document" on its own.</p><div class="concept-example"><strong>Provenance</strong> — <code>source_spans</code> point at <code>p{page}:b{block_id}</code>.</div></article>
       <article class="concept" data-reveal><div class="concept-top"><span>THE PROTECTED UNITS</span><span class="concept-icon" aria-hidden="true">▦</span></div><h3>Tables never tear.</h3><p><code>preserve_tables</code> and <code>preserve_code_blocks</code> keep those units whole. In strict mode a protected unit over budget fails atomically with a 422 conflict instead of being split.</p><div class="concept-example"><strong>Atomic</strong> — no partial chunks escape on a conflict.</div></article>
     </div>
-    <div class="optional-route"><span class="eyebrow">Deterministic by design</span><p>Same parse JSON plus same options produce <strong>byte-identical chunks</strong>: deterministic dynamic-programming packing and canonical RFC 8785 hashes (<code>source_fingerprint</code>, <code>policy_hash</code>). Chunker version <code>structural-dp-v1.1</code>.</p><a href="#lab">Pack a document yourself <span aria-hidden="true">↗</span></a></div>
+    <div class="optional-route"><span class="eyebrow">Deterministic by design</span><p>Same parse JSON plus same options produce <strong>byte-identical chunks</strong>: deterministic dynamic-programming packing and canonical RFC 8785 hashes (<code>source_fingerprint</code>, <code>policy_hash</code>). Chunker version <code>structural-dp-v1.2</code>; archives written by <code>structural-dp-v1.1</code> stay valid.</p><a href="#lab">Pack a document yourself <span aria-hidden="true">↗</span></a></div>
   </section>
 
   <section class="section story-section" id="journey" aria-labelledby="journey-title">
@@ -807,7 +807,7 @@
             <div class="evidence-card" data-enter><span class="art-label">One chunk · illustrative</span><pre>{"id":1,"text":"…","token_count":300,
  "section":"Results","section_id":"s:p1:b1",
  "source_spans":[{"source_key":"p1:b4"}],
- "chunker_version":"structural-dp-v1.1"}</pre><div class="evidence-source"><span>Closed schema · v1.1</span><span>canonical hashes for comparison</span></div></div>
+ "chunker_version":"structural-dp-v1.2"}</pre><div class="evidence-source"><span>Closed schema · v1.2</span><span>canonical hashes for comparison</span></div></div>
             <p class="art-note" data-enter>Full field list in the schema section below.</p>
           </div>
         </article>
@@ -905,7 +905,7 @@
       <article class="service--accent">
         <span class="eyebrow">Every chunk</span>
         <h3>Integrity and overflow</h3>
-        <p><code>overflow</code>/<code>overflow_tokens</code>/<code>overflow_reason</code> (<code>protected_table</code> | <code>protected_code</code>) report a protected unit over budget, and <code>overlap_token_count</code> is 0 on overflow chunks. <code>source_fingerprint</code> and <code>policy_hash</code> are 64-hex canonical digests; <code>tokenizer</code> records the model repo, snapshot revision, <code>tokenizer.json</code> SHA-256 and tokenizers library version; <code>chunker_version</code> is the constant <code>structural-dp-v1.1</code>.</p>
+        <p><code>overflow</code>/<code>overflow_tokens</code>/<code>overflow_reason</code> (<code>protected_table</code> | <code>protected_code</code>) report a protected unit over budget, and <code>overlap_token_count</code> is 0 on overflow chunks. <code>source_fingerprint</code> and <code>policy_hash</code> are 64-hex canonical digests; <code>tokenizer</code> records the model repo, snapshot revision, <code>tokenizer.json</code> SHA-256 and tokenizers library version; <code>chunker_version</code> is <code>structural-dp-v1.2</code> for new chunks (1.2 divides a table of contents between rows); the schema also accepts <code>structural-dp-v1.1</code> from earlier archives.</p>
         <div class="concept-example"><strong>Verifiable</strong> — compare hashes instead of diffing text.</div>
       </article>
     </div>

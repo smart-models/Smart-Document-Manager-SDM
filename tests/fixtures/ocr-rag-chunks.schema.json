@@ -1139,7 +1139,10 @@
           "type": "object",
           "properties": {
             "name": {
-              "const": "structural-dp-v1.1"
+              "enum": [
+                "structural-dp-v1.1",
+                "structural-dp-v1.2"
+              ]
             },
             "max_reach": {
               "const": 128
@@ -1302,7 +1305,10 @@
           "$ref": "#/$defs/Tokenizer"
         },
         "chunker_version": {
-          "const": "structural-dp-v1.1"
+          "enum": [
+            "structural-dp-v1.1",
+            "structural-dp-v1.2"
+          ]
         },
         "policy_hash": {
           "type": "string",
