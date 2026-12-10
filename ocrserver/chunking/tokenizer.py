@@ -144,7 +144,15 @@ class PaddleTokenizer:
                 path = resolve_tokenizer_path(self._cache_dir, self._revision)
                 if path is None:
                     raise FileNotFoundError("configured local tokenizer is absent")
-                revision = path.parent.name
+                # A pinned commit is its own identity, even when a byte-identical
+                # snapshot of another pinned revision stands in for it
+                # (token_count._equivalent_snapshot); a branch resolves to the
+                # commit it names in the cache.
+                revision = (
+                    self._revision
+                    if (MODEL_REPO, self._revision) in KNOWN_TOKENIZER_SHA256
+                    else path.parent.name
+                )
                 identity = RagTokenizer(
                     repo=MODEL_REPO,
                     revision=revision,

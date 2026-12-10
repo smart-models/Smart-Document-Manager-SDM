@@ -164,3 +164,27 @@ def test_known_tokenizer_table_pins_one_hash_for_both_revisions():
     assert set(KNOWN_TOKENIZER_SHA256.values()) == {
         "c8a215a59183d0d0781adc33bacd3ce6162716f7fd568fb30234a74d69803a7d"
     }
+
+
+def test_archive_only_host_with_only_the_previous_model_cached_still_chunks(
+    tmp_path, monkeypatch
+):
+    # An upgraded host started archive-only never downloads 1.8; its cache holds
+    # the 1.6 snapshot, whose tokenizer.json is the same file. Counts work and
+    # the identity stays the configured 1.8 commit.
+    old = tmp_path / "hub" / f"models--{OTHER_REPO.replace('/', '--')}"
+    snapshot = old / "snapshots" / OTHER_COMMIT
+    snapshot.mkdir(parents=True)
+    (snapshot / "tokenizer.json").write_text("{}", encoding="utf-8")
+    table = {(OTHER_REPO, OTHER_COMMIT): LOCAL_SHA, (REPO, COMMIT): LOCAL_SHA}
+    monkeypatch.setattr(KNOWN_TABLE, table)
+    monkeypatch.setattr("ocrserver.token_count.KNOWN_TOKENIZER_SHA256", table)
+
+    tokenizer = PaddleTokenizer(
+        str(tmp_path), COMMIT, loader=lambda _: UnicodeTokenizer()
+    )
+
+    assert tokenizer.count("abc") == 3
+    assert tokenizer.identity["repo"] == REPO
+    assert tokenizer.identity["revision"] == COMMIT
+    assert tokenizer.identity["sha256"] == LOCAL_SHA

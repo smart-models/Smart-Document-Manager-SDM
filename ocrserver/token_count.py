@@ -10,6 +10,7 @@ actually consumed for each crop.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 from collections.abc import Callable, Iterable
@@ -55,7 +56,10 @@ def resolve_tokenizer_path(cache_dir: str, revision: str) -> Path | None:
     """Locate ``tokenizer.json`` inside a Hugging Face cache.
 
     ``revision`` may be a commit hash (used directly as snapshot directory) or
-    a branch/tag, resolved through the cache's ``refs`` file first.
+    a branch/tag, resolved through the cache's ``refs`` file first. When the
+    served model's pinned commit is not cached, a byte-identical
+    ``tokenizer.json`` of another pinned revision stands in for it
+    (``_equivalent_snapshot``).
     """
     if not cache_dir or not revision:
         return None
@@ -73,6 +77,37 @@ def resolve_tokenizer_path(cache_dir: str, revision: str) -> Path | None:
         candidate = snapshot / "tokenizer.json"
         if candidate.is_file():
             return candidate
+    return _equivalent_snapshot(cache_dir, revision)
+
+
+def _equivalent_snapshot(cache_dir: str, revision: str) -> Path | None:
+    """Another pinned revision's ``tokenizer.json`` with the same bytes, or None.
+
+    Only for the served model's pinned commit: after an upgrade the cache may
+    still hold only the previous model (an archive-only start never downloads
+    the new one), yet ``KNOWN_TOKENIZER_SHA256`` vouches that both ship the
+    same file. The candidate is hashed before it is accepted, so a different
+    file under a known name never counts tokens.
+    """
+    expected = KNOWN_TOKENIZER_SHA256.get((MODEL_REPO, revision))
+    if expected is None:
+        return None
+    for (repo, commit), digest in KNOWN_TOKENIZER_SHA256.items():
+        if repo == MODEL_REPO or digest != expected:
+            continue
+        candidate = (
+            Path(cache_dir)
+            / "hub"
+            / f"models--{repo.replace('/', '--')}"
+            / "snapshots"
+            / commit
+            / "tokenizer.json"
+        )
+        try:
+            if hashlib.sha256(candidate.read_bytes()).hexdigest() == expected:
+                return candidate
+        except OSError:
+            continue
     return None
 
 

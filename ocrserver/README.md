@@ -201,7 +201,10 @@ descriptions live in [`.env.example`](../.env.example) and
   `token_count.KNOWN_TOKENIZER_SHA256` with the same `tokenizer.json` SHA-256 is
   accepted, without looking up that snapshot; PaddleOCR-VL 1.6 and 1.8 share
   that file, so archives of either version chunk on a server running the other.
-  Anything else is `422 tokenizer_mismatch`.
+  Anything else is `422 tokenizer_mismatch`. When the served model's pinned
+  snapshot is not cached (an archive-only start right after an upgrade never
+  downloads it), a cached pinned snapshot whose `tokenizer.json` hashes to the
+  same SHA-256 stands in for it; the reported identity stays the served one.
 - **Block geometry stays in the received page's pixels; rectification only
   straightens the crops.** `bbox` is always the rectangle `[x1, y1, x2, y2]`;
   `polygon` is the PP-DocLayoutV4 quadrilateral (or a contour when Paddle
