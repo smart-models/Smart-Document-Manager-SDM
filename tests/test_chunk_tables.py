@@ -222,3 +222,40 @@ def test_rendering_cannot_cut_through_a_rowspan_group():
     with pytest.raises(ChunkError) as error:
         render_rows(table, 0, 1, header_policy="none")
     assert error.value.details["reason"] == "row_range_splits_rowspan"
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        # As PaddleOCR-VL 1.8 writes it, stray quote included (IRS Form 943-V).
+        '<img src="imgs/img_in_image_box_1740_2048_1934_2112.jpg" alt="Image"" />',
+        '<img src="imgs/a.jpg" alt="Image">',
+    ],
+)
+def test_an_image_inside_a_cell_is_ignored_markup_not_an_unsplittable_table(image):
+    source = (
+        "<table><tr><td>Form 943-V</td><td>Payment Voucher</td></tr>"
+        f"<tr><td>Don't staple</td><td>{image}</td></tr></table>"
+    )
+    table = parse_table(source, max_logical_cells=100)
+
+    assert [cell.value for cell in table.cells] == [
+        "Form 943-V",
+        "Payment Voucher",
+        "Don't staple",
+        "",
+    ]
+    start = source.index("<img")
+    assert any(
+        begin <= start and start + len(image) <= end
+        for begin, end in table.ignored_source_ranges
+    )
+    assert "<img" not in render_rows(table, 0, 2, header_policy="none").text
+
+
+def test_an_image_outside_a_cell_is_still_rejected():
+    with pytest.raises(ChunkError) as raised:
+        parse_table(
+            '<table><img src="a.jpg"/><tr><td>A</td></tr></table>', max_logical_cells=10
+        )
+    assert raised.value.details["reason"] == "image_outside_cell"

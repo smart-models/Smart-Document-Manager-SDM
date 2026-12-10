@@ -189,6 +189,12 @@ class _TableParser(HTMLParser):
                     "<br>",
                 )
             )
+        elif tag == "img":
+            # PaddleOCR-VL 1.8 can place a cropped figure inside a table cell.
+            # It carries no text: left out of the cell's value, its markup
+            # stays in the ignored source ranges, so provenance still covers it.
+            if self.cell is None:
+                _error("image_outside_cell")
         elif tag == "table":
             if self.seen:
                 _error("nested_or_multiple_tables")
@@ -307,7 +313,7 @@ class _TableParser(HTMLParser):
             _error("unsupported_markup")
 
     def handle_startendtag(self, tag: str, attrs) -> None:
-        if tag != "br":
+        if tag not in ("br", "img"):
             _error("self_closing_table_structure")
         self.handle_starttag(tag, attrs)
 
