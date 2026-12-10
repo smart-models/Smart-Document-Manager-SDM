@@ -26,7 +26,7 @@ from ocrserver.autotune.tiers import DEFAULT_MODEL_REPO
 # every archive manifest ("application_version"); the ocr-api image label in
 # the Dockerfile must match it (tests/test_release_version.py). Editing it
 # changes the autotune source digest, so the next start recalibrates once.
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.1.0"
 # The served model (pinned in ocrserver.autotune.tiers) and the PaddleOCR-VL
 # pipeline version passed to PaddleOCRVL; both are recorded in /parse
 # responses and archive manifests as provenance.
