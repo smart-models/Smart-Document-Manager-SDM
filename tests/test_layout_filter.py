@@ -89,3 +89,10 @@ def test_install_wraps_paddle_only_once():
     assert module.filter_overlap_boxes is installed
     module.filter_overlap_boxes({"boxes": [WHOLE_PAGE_TEXT, TABLE]}, "auto")
     assert len(seen) == 1
+
+
+def test_a_table_without_area_holds_nothing_and_drops_nothing():
+    # A degenerate table (zero width) must not make every weaker box its holder.
+    flat_table = box("table", 0.9, [300, 500, 300, 560])
+    far_text = box("text", 0.5, [0, 0, 100, 40])
+    assert drop_weaker_table_holders([far_text, flat_table]) == [far_text, flat_table]

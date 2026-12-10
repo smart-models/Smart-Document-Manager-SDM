@@ -74,7 +74,13 @@ def drop_weaker_table_holders(boxes: list[dict]) -> list[dict]:
     ``boxes`` are PaddleX layout boxes (``label``, ``score``, ``coordinate`` as
     ``[x1, y1, x2, y2]``). The order of the kept boxes is unchanged.
     """
-    tables = [candidate for candidate in boxes if candidate["label"] == "table"]
+    # A table without area (a degenerate box) holds nothing: 90% of zero would
+    # make every weaker box, however far, its holder.
+    tables = [
+        candidate
+        for candidate in boxes
+        if candidate["label"] == "table" and _area(candidate["coordinate"]) > 0
+    ]
     if not tables:
         return boxes
     return [
