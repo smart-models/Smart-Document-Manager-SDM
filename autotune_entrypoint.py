@@ -248,6 +248,11 @@ async def _measure_workload(
                     # As /parse does: rasterized pages carry their DPI, which
                     # also selects the served rectification policy.
                     dpi=settings.parse_dpi,
+                    # As /parse does: a table block the reading model looped
+                    # on is read again (OCR_TABLE_REREAD). PaddleOCR-VL 1.8
+                    # can loop on the IRS form's dot leaders; scoring that cut
+                    # reading would measure output /parse never serves.
+                    reread=settings.table_reread,
                 )
                 if len(results) != len(pages) or not results:
                     raise ValueError("Calibration PDF returned incomplete pages")

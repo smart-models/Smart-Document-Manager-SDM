@@ -153,6 +153,52 @@ async def test_measurement_uses_effective_pdf_and_timeout_settings(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("table_reread", [True, False])
+async def test_calibration_reads_pdf_tables_again_as_parse_does(
+    monkeypatch, table_reread
+):
+    """Calibration measures the /parse pipeline, second readings included.
+
+    PaddleOCR-VL 1.8 can loop on the dot leaders of the IRS form's table;
+    /parse reads such a block again (OCR_TABLE_REREAD), so calibration must
+    too, or it scores a reading /parse never serves.
+    """
+    from PIL import Image
+
+    rereads = []
+
+    async def fetch(_url):
+        return {"kv_cache_pct": 0.1, "preemption_total": 0}
+
+    async def monitor(_url, stop):
+        await stop.wait()
+        return {"peak_kv_cache_pct": 0.1, "preemption_total": 0, "samples": 1}
+
+    class Pipeline:
+        async def parse_document(self, pages, *args, reread=False, **kwargs):
+            rereads.append(reread)
+            for page in pages:
+                page.close()
+            return [{"markdown": "expected"}]
+
+    monkeypatch.setattr(
+        "ocrserver.pdf_utils.rasterize_pdf",
+        lambda raw, **kwargs: [Image.new("RGB", (1, 1))],
+    )
+    monkeypatch.setattr(autotune_entrypoint, "_fetch_vllm_metrics", fetch)
+    monkeypatch.setattr(autotune_entrypoint, "_monitor_vllm_metrics", monitor)
+    settings = Settings(table_reread=table_reread)
+    await autotune_entrypoint._measure_workload(
+        Pipeline(),
+        {"vl_lanes": 2},
+        [("pdf", b"pdf", "expected")],
+        settings.vllm_url,
+        settings,
+    )
+    assert rereads == [table_reread]
+
+
+@pytest.mark.asyncio
 async def test_undrained_predictor_invalidates_measurement(monkeypatch):
     import httpx
     from types import SimpleNamespace
