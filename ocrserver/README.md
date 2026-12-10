@@ -101,6 +101,8 @@ Client / Console / MCP ──► ocr_server.py + ocrserver/ (FastAPI, :8020) ─
 | `config.py` | `Settings` dataclass, validation invariants, and environment/profile precedence | Any `OCR_*` or `MAX_FILE_BYTES` setting is added or changed |
 | `schemas.py` | Pydantic request/response models (`ParseJsonRequest`, `ParseResponse`, `OcrJsonRequest`, `OcrResponse`), warning builders, OpenAPI multipart helpers | Public REST JSON contracts or task enums change |
 | `pipeline_backend.py` | `PipelineBackend`: orchestrates `PP-DocLayoutV4` layout detection (quadrilaterals, reading order, optional page rectification chosen per call by `rectify_for`), crop dispatch to `vllm-paddleocr`, and page assembly | Layout-to-VLM orchestration or concurrency lanes change |
+| `layout_filter.py` | The one PaddleX internal SDM wraps: before PaddleOCR-VL's layout overlap filter, drops a non-framing box that holds 90% of a table and scores below it, so the table is not replaced (`install` wraps it once per process) | Layout overlap handling or the PaddleX version changes |
+| `page_geometry.py` | Reproduces the first reading's crop of a block (quadrilateral, page rectification) for its second reading with PaddleX's `CropByBoxes` | Second-reading crops or rectification change |
 | `quality.py` | Pure rules that mark a badly read page or block: layout score, reading-loop signs on table and list blocks, the second reading's size and its acceptance check; thresholds are constants with their evidence named | A `layout_low_confidence` or `table_suspect` rule or threshold changes |
 | `vllm_client.py` | Async OpenAI-compatible client for `vllm-paddleocr`, circuit breaker, retries, and token usage extraction | Upstream vLLM request parameters or circuit-breaker rules change |
 | `element_ocr.py` | Image decoding, DecompressionBomb/multiframe guards, spotting upscaling/parsing, and element task prompts | `/ocr` image handling or spotting coordinates change |
@@ -209,6 +211,14 @@ descriptions live in [`.env.example`](../.env.example) and
   or `null` when Paddle reports neither. A suspect block's second reading
   (`OCR_TABLE_REREAD`) uses the same orientation and rectification decision
   as the first.
+- **A weaker box never replaces a confident table.** PaddleOCR-VL keeps the
+  larger of two heavily overlapping layout boxes, whatever their scores. Before
+  that filter, `layout_filter` drops a box that is not itself a framing region
+  (table, image, chart, seal, header or footer image), holds 90% or more of a
+  table and scores below it. Without it a low-scored text box over a sparse
+  page swallowed a table and read its rows twice. The page's layout result
+  keeps every detected box. `tests/test_layout_filter_paddlex.py` pins the
+  patch point inside the `ocr-api` image.
 - **Per-page failures do not crash `/parse`.** If one page times out or fails VLM
   recognition, `/parse` records a structured page error and warning while
   returning results for the remaining pages.

@@ -12,7 +12,7 @@ import pytest
 from PIL import Image
 
 from ocrserver.config import Settings
-from ocrserver import quality
+from ocrserver import layout_filter, quality
 from ocrserver.pipeline_backend import (
     PipelineBackend,
     image_to_png_bytes,
@@ -22,7 +22,35 @@ from ocrserver.pipeline_backend import (
 )
 
 
-def test_layout_threads_are_constructor_options_not_global_paddle_state(monkeypatch):
+@pytest.fixture
+def paddle_pipeline_module(monkeypatch):
+    """A stand-in for the PaddleX module layout_filter.install wraps."""
+    module = SimpleNamespace(filter_overlap_boxes=lambda res, mode: res)
+    monkeypatch.setitem(sys.modules, layout_filter.PADDLE_PIPELINE_MODULE, module)
+    return module
+
+
+def test_overlap_filter_is_wrapped_before_the_pipeline_is_built(
+    monkeypatch, paddle_pipeline_module
+):
+    wrapped_at_build = []
+
+    def create_pipeline(**kwargs):
+        installed = paddle_pipeline_module.filter_overlap_boxes
+        wrapped_at_build.append(hasattr(installed, "__wrapped__"))
+        return SimpleNamespace()
+
+    monkeypatch.setitem(sys.modules, "paddle", SimpleNamespace())
+    monkeypatch.setitem(
+        sys.modules, "paddleocr", SimpleNamespace(PaddleOCRVL=create_pipeline)
+    )
+    PipelineBackend(Settings(), "http://unused")._ensure_pipeline()
+    assert wrapped_at_build == [True]
+
+
+def test_layout_threads_are_constructor_options_not_global_paddle_state(
+    monkeypatch, paddle_pipeline_module
+):
     options = []
     pipelines = []
 
@@ -46,7 +74,9 @@ def test_layout_threads_are_constructor_options_not_global_paddle_state(monkeypa
     assert "cpu_threads" not in options[2]
 
 
-def test_layout_threads_from_settings_reach_pipeline_constructor(monkeypatch):
+def test_layout_threads_from_settings_reach_pipeline_constructor(
+    monkeypatch, paddle_pipeline_module
+):
     options = {}
 
     def create_pipeline(**kwargs):
@@ -62,7 +92,9 @@ def test_layout_threads_from_settings_reach_pipeline_constructor(monkeypatch):
     assert options["cpu_threads"] == 3
 
 
-def test_pipeline_pins_version_and_geometry_defaults(monkeypatch):
+def test_pipeline_pins_version_and_geometry_defaults(
+    monkeypatch, paddle_pipeline_module
+):
     """SDM fixes the 1.8 pipeline and every optional stage, whatever Paddle defaults.
 
     Rectification is decided per call (use_layout_deform at predict time);

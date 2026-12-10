@@ -26,7 +26,10 @@ field-guide link/contract suite (which lives in [`../guide/tests/`](../guide/REA
    `PipelineBackend`, and fake S3 clients.
 2. **Lightweight CI environment (`requirements/test.txt`).** The test suite
    deliberately avoids installing PaddlePaddle or CUDA wheels; `paddleocr` /
-   `paddlex` interactions are isolated behind `PipelineBackend` fakes.
+   `paddlex` interactions are isolated behind `PipelineBackend` fakes. The
+   tests that pin the PaddleX internals SDM relies on
+   (`test_page_geometry.py`, `test_layout_filter_paddlex.py`) skip without
+   `paddlex` and run inside the `ocr-api` image.
 3. **Canonical RAG fixtures live in `tests/fixtures/`.** Because root `docs/` is
    gitignored, the normative RAG example input, output, and JSON Schema live in
    `tests/fixtures/ocr-rag-chunks.{input.example,example,schema}.json` and are

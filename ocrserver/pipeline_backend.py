@@ -14,7 +14,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from ocrserver import quality
+from ocrserver import layout_filter, quality
 from ocrserver.config import Settings
 from ocrserver.element_ocr import check_pixel_limit, strip_text_markers, upright_rgb
 from ocrserver.page_geometry import region_crop
@@ -307,6 +307,10 @@ class PipelineBackend:
         if self._pipeline is not None:
             return self._pipeline
         from paddleocr import PaddleOCRVL
+
+        # A weaker text box must not take a confident table's place in
+        # PaddleX's overlap filter (layout_filter); wrapped before any page.
+        layout_filter.install()
 
         # PaddleOCR forwards this common option to the local PaddleX CPU
         # engine. Keep it per pipeline so tuning candidates remain independent;
