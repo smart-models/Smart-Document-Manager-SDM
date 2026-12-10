@@ -106,12 +106,27 @@ def test_quad_feeds_polygon_when_contour_is_missing():
     assert block.bbox == [5.0, 20.0, 110.0, 80.0]
 
 
-def test_eight_value_bbox_becomes_its_bounding_rectangle():
+def test_eight_value_bbox_becomes_its_rectangle_and_keeps_its_vertices():
     [block] = normalize_blocks(
         [{"block_label": "text", "block_bbox": [10, 20, 110, 30, 105, 80, 5, 70]}]
     )
     assert block.bbox == [5.0, 20.0, 110.0, 80.0]
+    assert block.polygon == [[10.0, 20.0], [110.0, 30.0], [105.0, 80.0], [5.0, 70.0]]
     assert quality.megapixels(block.bbox) > 0
+
+
+def test_specific_geometry_wins_over_bbox_vertices():
+    quad = [[11, 21], [111, 31], [106, 81], [6, 71]]
+    [block] = normalize_blocks(
+        [
+            {
+                "block_label": "text",
+                "block_bbox": [10, 20, 110, 30, 105, 80, 5, 70],
+                "block_quad": quad,
+            }
+        ]
+    )
+    assert block.polygon == quad
 
 
 def test_out_of_page_or_collinear_quad_keeps_its_coordinates_without_crashing():
@@ -1160,6 +1175,42 @@ def test_geometry_without_warp_params_keeps_the_request_flag():
         _geometry_result({"use_layout_deform": False})
     )
     assert page["geometry"] == {"rectify_requested": False, "warp_params": None}
+
+
+# A 500 x 500 table (0.25 megapixels, the smallest judged) needs 125 characters
+# to pass the density rule. The first reading ends in a cut dot leader.
+CUT_FIRST = "<table><tr><td>" + "a" * 86 + " . .</td></tr></table>"
+SHORT_SECOND = "<table><tr><td>" + "b" * 72 + "</td></tr></table>"
+MARKED = "<|TEXT_START|>{}<|TEXT_END|>"
+
+
+@pytest.mark.asyncio
+async def test_second_look_judges_the_reading_without_text_markers():
+    """Markers must not make a shorter, sparser second reading win (audit 07:05)."""
+    assert (len(CUT_FIRST), len(SHORT_SECOND)) == (123, 105)
+    pipeline = RereadPipeline(
+        [table_page(CUT_FIRST, bbox=(100, 200, 600, 700))],
+        second=MARKED.format(SHORT_SECOND),
+    )
+    backend = reread_backend(pipeline)
+
+    [page] = await backend.parse_document([PAGE], 1, 120, 600, reread=True)
+
+    assert [s["reread"] for s in page["quality"]["suspects"]] == ["rejected"]
+    assert page["blocks"][1].content == CUT_FIRST
+    await backend.aclose(1)
+
+
+@pytest.mark.asyncio
+async def test_kept_second_reading_is_stored_without_text_markers():
+    pipeline = RereadPipeline([table_page(STUB)], second=MARKED.format(FULL))
+    backend = reread_backend(pipeline)
+
+    [page] = await backend.parse_document([PAGE], 1, 120, 600, reread=True)
+
+    assert [s["reread"] for s in page["quality"]["suspects"]] == ["kept"]
+    assert page["blocks"][1].content == FULL
+    await backend.aclose(1)
 
 
 @pytest.mark.asyncio

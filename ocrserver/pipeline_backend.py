@@ -113,8 +113,9 @@ def normalize_blocks(raw_blocks: list[dict]) -> list[Block]:
     quadrilateral per region; PaddleX serializes it as ``block_quad`` and, when
     a contour exists, ``block_polygon_points``. ``polygon`` keeps the contour
     when present, otherwise the quadrilateral. A ``block_bbox`` carrying more
-    than four values (vertices) becomes its enclosing rectangle, and a block
-    with no rectangle at all gets the one enclosing its polygon. Coordinates
+    than four values (vertices) becomes its enclosing rectangle and, when no
+    more specific geometry exists, also the block's ``polygon``; a block with
+    no rectangle at all gets the one enclosing its polygon. Coordinates
     are kept as Paddle gave them, even outside the page: they are provenance.
     """
     blocks: list[Block] = []
@@ -126,6 +127,7 @@ def normalize_blocks(raw_blocks: list[dict]) -> list[Block]:
         polygon = raw.get("block_polygon_points") or (_points(quad) if quad else None)
         if len(coord) > 4:
             bbox = _rectangle(coord)
+            polygon = polygon or _points(coord)
         elif coord:
             bbox = [float(c) for c in coord]
         else:
@@ -445,7 +447,11 @@ class PipelineBackend:
                 )
                 data = results[0].json
                 data = data.get("res", data)
-                second = data["parsing_res_list"][0].get("block_content") or ""
+                # Judged and stored without PaddleOCR-VL 1.8's text markers:
+                # they would lengthen the reading and pass the density rule.
+                second = strip_text_markers(
+                    data["parsing_res_list"][0].get("block_content") or ""
+                )
             except Exception as exc:  # noqa: BLE001 - the first reading stays
                 logger.warning(
                     "second reading of a block failed: %s", type(exc).__name__
