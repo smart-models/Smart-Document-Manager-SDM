@@ -273,7 +273,13 @@ descriptions live in [`.env.example`](../.env.example) and
 - **RAG chunking requires an explicit `options.max_tokens` budget.** In strict mode
   (`strictly: true`), an un-splittable protected table or code block exceeding
   `max_tokens` returns an actionable `422` budget conflict rather than silently
-  breaking protection rules.
+  breaking protection rules. A table that is a table of contents
+  (`tables.is_page_index`: at least three explicit page references such as
+  `Pag. 10`, every other cell an entry followed by its page reference or a
+  heading spanning columns) is not a protected data table: over budget it is
+  divided between rows, never inside one, so each entry keeps its page, and
+  each chunk carries the `table_index_rows` diagnostic. PP-DocLayoutV4 reads
+  some summary pages (Gazzetta Ufficiale) as one such table.
 - **Storage archival is non-blocking to OCR responses when disabled, and
   explicitly reported via `X-OCR-Storage-*` headers and `storage` metadata when
   enabled.**

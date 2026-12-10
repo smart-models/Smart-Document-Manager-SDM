@@ -15,6 +15,7 @@
     table_header_missing: "No declared table headers are available for repetition.",
     table_header_first_row: "The first row is repeated as a header by your explicit policy.",
     table_representation: "A table was split into cells with row and column coordinates.",
+    table_index_rows: "A table of contents was divided between rows; every entry kept its page reference.",
     split_inside_code_line: "A code line had to be split to respect the token budget.",
     protected_block_overflow: "A protected block exceeds the budget under the selected non-strict policy.",
   };

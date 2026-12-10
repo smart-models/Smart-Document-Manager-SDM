@@ -76,6 +76,48 @@ class TableDocument:
         )
 
 
+# A cell that is only an explicit page reference: "Pag. 10", "p. 3", "page 7",
+# "S. 12". A bare number is not one: data tables are full of them.
+PAGE_REFERENCE = re.compile(r"(?:pag(?:ina|e)?|pp?|pg|s|seite)\.?\s*\d{1,4}", re.I)
+# Fewest page references that make a table an index rather than a stray cell.
+MIN_PAGE_REFERENCES = 3
+
+
+def _is_page_reference(cell: TableCell) -> bool:
+    return PAGE_REFERENCE.fullmatch(" ".join(cell.value.split())) is not None
+
+
+def is_page_index(table: TableDocument) -> bool:
+    """Whether ``table`` is a table of contents rather than a data table.
+
+    PP-DocLayoutV4 can read a summary page laid out in columns (Gazzetta
+    Ufficiale) as one table. It is one when it holds at least
+    ``MIN_PAGE_REFERENCES`` explicit page references and every non-empty
+    cell is a page reference, an entry immediately followed in its row by a
+    page reference, or a heading spanning more than one column. A single
+    data cell (a figure, a code, an unlabelled number) makes it a data table.
+    """
+    rows: dict[int, list[TableCell]] = {}
+    for cell in table.cells:
+        rows.setdefault(cell.row, []).append(cell)
+    references = 0
+    for row in rows.values():
+        cells = sorted(row, key=lambda cell: cell.column)
+        for position, cell in enumerate(cells):
+            if not cell.value.strip():
+                continue
+            if _is_page_reference(cell):
+                references += 1
+                continue
+            following = cells[position + 1] if position + 1 < len(cells) else None
+            if following is not None and _is_page_reference(following):
+                continue
+            if cell.colspan > 1:
+                continue
+            return False
+    return references >= MIN_PAGE_REFERENCES
+
+
 @dataclass(frozen=True)
 class MappedSpan:
     """Map a rendered character interval to source text and table coordinates."""

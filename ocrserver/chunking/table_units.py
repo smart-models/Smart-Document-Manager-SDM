@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from .errors import ChunkError
 from .rendering import source_fragment
-from .tables import Rendered, parse_table, render_cell, render_rows
+from .tables import Rendered, is_page_index, parse_table, render_cell, render_rows
 from .types import Fragment, budget_details, diagnostic, generated_span
 
 
@@ -176,12 +176,15 @@ def table_fragments(source, section, options, work):
         render_rows(table, 0, table.row_count, header_policy="none"),
         protected="protected_table" if options.preserve_tables else None,
     )
-    if options.preserve_tables:
+    index = options.preserve_tables and is_page_index(table)
+    if options.preserve_tables and not index:
         return [whole]
     from .splitting import _count
 
     if _count(section, whole, work) <= options.max_tokens:
         return [whole]
+    if index:
+        return _index_rows(source, table, section, options, work) or [whole]
     try:
         return _divide_table(source, table, section, options, work)
     except ChunkError as error:
@@ -191,6 +194,31 @@ def table_fragments(source, section, options, work):
         }:
             raise
         return [replace(whole, failure=error)]
+
+
+def _index_rows(source, table, section, options, work):
+    """A table of contents as one fragment per row group, or ``None``.
+
+    Tables stay whole under ``preserve_tables``; an index is not a data
+    table (``tables.is_page_index``), so it may be divided between rows,
+    never inside one: each entry stays with its page reference. When one
+    row group alone exceeds the budget, the caller keeps the protected
+    whole table, as for any table.
+    """
+    from .splitting import _count
+
+    note = [diagnostic("table_index_rows", [source], severity="info")]
+    fragments = [
+        _fragment(
+            source,
+            render_rows(table, start, end, header_policy="none"),
+            diagnostics=note,
+        )
+        for start, end in table.row_groups
+    ]
+    if any(_count(section, rows, work) > options.max_tokens for rows in fragments):
+        return None
+    return fragments
 
 
 def _divide_table(source, table, section, options, work):

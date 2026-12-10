@@ -216,3 +216,72 @@ def test_missing_declared_headers_are_diagnosed_only_when_the_table_is_divided()
         not any(span["role"] == "table_header" for span in chunk["context_spans"])
         for chunk in divided
     )
+
+
+def _index_row(*entries):
+    """One row of a two-column table of contents: entry, page, gap, entry, page."""
+    cells = []
+    for position, (entry, page) in enumerate(entries):
+        if position:
+            cells.append("<td></td>")
+        cells.append(f"<td>{entry}</td><td>Pag. {page}</td>")
+    return "<tr>" + "".join(cells) + "</tr>"
+
+
+# Shaped like the Gazzetta Ufficiale summary page PP-DocLayoutV4 reads as one
+# table (n. 129 of 2026, page 2): headings spanning columns, then pairs of
+# entries each followed by its page reference.
+INDEX_ENTRIES = [(f"Left {n} decree text", n + 4) for n in range(6)]
+INDEX = (
+    "<table>"
+    + '<tr><td colspan="5">DECRETO 18 maggio 2026.</td></tr>'
+    + "".join(
+        _index_row(left, (f"Right {n} notice text", n + 20))
+        for n, left in enumerate(INDEX_ENTRIES)
+    )
+    + "</table>"
+)
+
+
+def test_a_table_of_contents_over_budget_is_divided_by_rows_with_its_pages():
+    assert len(INDEX) > 300
+    chunks = run(document(("table", INDEX)), max_tokens=150)["chunks"]
+    assert len(chunks) > 1
+    for n in range(6):
+        for entry, page in ((f"Left {n} ", n + 4), (f"Right {n} ", n + 20)):
+            holders = [chunk for chunk in chunks if entry in chunk["text"]]
+            assert len(holders) == 1, entry
+            assert f"Pag. {page}<" in holders[0]["text"], entry
+    assert all(chunk.get("overflow_reason") is None for chunk in chunks)
+    assert {item["code"] for chunk in chunks for item in chunk["diagnostics"]} >= {
+        "table_index_rows"
+    }
+
+
+def test_a_data_table_over_budget_stays_protected():
+    data = (
+        "<table>"
+        + "".join(
+            f"<tr><td>Item {n}</td><td>{n}.5</td><td>kg</td><td>2025</td></tr>"
+            for n in range(12)
+        )
+        + "</table>"
+    )
+    with pytest.raises(ChunkError) as error:
+        run(document(("table", data)), max_tokens=150)
+    assert error.value.code == "protected_block_exceeds_budget"
+
+
+def test_two_page_references_do_not_make_an_index():
+    near_index = (
+        "<table>"
+        + _index_row(("First entry text", 3), ("Second entry text", 4))
+        + "".join(
+            f"<tr><td>Row {n} value</td><td>{n}</td><td></td><td>x</td><td>y</td></tr>"
+            for n in range(8)
+        )
+        + "</table>"
+    )
+    with pytest.raises(ChunkError) as error:
+        run(document(("table", near_index)), max_tokens=150)
+    assert error.value.code == "protected_block_exceeds_budget"
