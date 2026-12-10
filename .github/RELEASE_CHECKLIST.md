@@ -91,7 +91,10 @@ the relevant check BLOCKED; never substitute a mock or an old run silently.
    digest-pinned base in `Dockerfile.vllm`), `ocr-api` and `ocr-mcp` (from the
    root multi-target `Dockerfile`). Confirm that installed distributions match
    `requirements/locks/*.txt` and `requirements/inventory.json`. Save image IDs,
-   base digests and build outcomes in `05-image-digests.txt`.
+   base digests and build outcomes in `05-image-digests.txt`. Run the PaddleX
+   internals tests inside the built `ocr-api` image
+   ([recipe](../requirements/README.md#recipes)); they skip in CI. Save the
+   output as `05-paddlex-internals.log`.
 
 6. **Require the offline, wheel and guide checks.** Use the current
    [CI workflow](workflows/ci.yml) and

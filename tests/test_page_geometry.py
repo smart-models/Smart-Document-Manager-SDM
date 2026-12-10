@@ -156,3 +156,34 @@ def test_paddlex_rectify_helpers_keep_their_expected_signature():
     assert {"img", "boxes", "layout_shape_mode", "page_homography", "rot90_k"} <= set(
         params
     )
+
+
+def test_the_pipeline_crops_with_cropbyboxes_in_the_shape_mode_sdm_replays():
+    from pathlib import Path
+
+    import paddlex
+    import yaml
+    from paddlex.inference.pipelines.paddleocr_vl import pipeline as paddle_pipeline
+
+    from ocrserver.page_geometry import LAYOUT_SHAPE_MODE
+
+    source = inspect.getsource(paddle_pipeline._PaddleOCRVLPipeline)
+    assert "self.crop_by_boxes = CropByBoxes()" in source
+    predict = inspect.signature(paddle_pipeline._PaddleOCRVLPipeline.predict)
+    assert predict.parameters["layout_shape_mode"].default == LAYOUT_SHAPE_MODE
+
+    # region_crop calls plan_page_correction with its defaults: they must still
+    # be the thresholds the PaddleOCR-VL-1.8 pipeline config applies.
+    config = yaml.safe_load(
+        (
+            Path(paddlex.__file__).parent / "configs/pipelines/PaddleOCR-VL-1.8.yaml"
+        ).read_text(encoding="utf-8")
+    )
+    defaults = inspect.signature(plan_page_correction).parameters
+    for key, parameter in (
+        ("layout_deform_conf_thresh", "conf_thresh"),
+        ("layout_deform_min_roll", "min_roll"),
+        ("layout_deform_min_shear", "min_shear"),
+        ("layout_deform_min_keystone", "min_keystone"),
+    ):
+        assert config[key] == defaults[parameter].default, key

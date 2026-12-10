@@ -17,6 +17,7 @@ and ``tests/test_page_geometry.py`` pins their signatures inside the image.
 
 from __future__ import annotations
 
+import logging
 import math
 from typing import Any
 
@@ -29,6 +30,11 @@ from ocrserver.schemas import Block
 # the PaddleOCR-VL-1.8 pipeline config (layout_deform_conf_thresh 0.9,
 # min_roll/min_shear/min_keystone 2 degrees), which SDM never overrides either.
 LAYOUT_SHAPE_MODE = "auto"
+
+logger = logging.getLogger(__name__)
+# Whether the degraded fallback (paddlex present, CropByBoxes missing) was
+# already reported: once per process is enough to be seen.
+_warned = False
 
 
 def _box_info(page: np.ndarray, block: Block) -> dict[str, Any]:
@@ -81,7 +87,10 @@ def region_crop(page: np.ndarray, block: Block, geometry: dict | None) -> np.nda
     ``None``. An empty region yields an empty array, which the caller skips.
 
     Without paddlex (only the offline test environment; the pipeline itself
-    cannot run without it) this returns the plain clamped ``bbox`` crop.
+    cannot run without it) this returns the plain clamped ``bbox`` crop. If
+    paddlex is installed but ``CropByBoxes`` cannot be imported (a PaddleX
+    upgrade moved it), it returns the same plain crop and warns once: second
+    readings then no longer match the first reading's crop.
     """
     info = _box_info(page, block)
     x1, y1, x2, y2 = (int(value) for value in info["coordinate"])
@@ -89,7 +98,19 @@ def region_crop(page: np.ndarray, block: Block, geometry: dict | None) -> np.nda
         return np.empty((0, 0, 3), dtype=page.dtype)
     try:
         from paddlex.inference.pipelines.components import CropByBoxes
-    except ImportError:
+    except ImportError as exc:
+        absent = (
+            isinstance(exc, ModuleNotFoundError)
+            and (exc.name or "").split(".")[0] == "paddlex"
+        )
+        global _warned
+        if not absent and not _warned:
+            _warned = True
+            logger.warning(
+                "PaddleX CropByBoxes is unavailable (%s); second readings use "
+                "a plain bbox crop instead of the first reading's crop",
+                exc,
+            )
         return np.ascontiguousarray(page[y1:y2, x1:x2])
     correction = _page_correction(page, geometry)
     kwargs = {}

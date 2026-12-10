@@ -125,6 +125,18 @@ make an advisory disappear. A security-policy change requires a real rebuild.
 An image with a triage decision also requires a fresh applicability review and
 updated image identity; copying a prior decision is not acceptance.
 
+**Check the PaddleX internals after a PaddleOCR or PaddleX change:** two modules
+rely on PaddleX internals (`ocrserver/page_geometry.py`, `ocrserver/layout_filter.py`)
+and their tests skip without `paddlex`, in CI too. After rebuilding `ocr-api`,
+run them inside the image (Git Bash: prefix `MSYS_NO_PATHCONV=1`):
+
+```bash
+docker run --rm -v ocr-paddlex-cache:/home/appuser/.paddlex:ro   -v "$PWD/ocrserver:/app/ocrserver:ro" -v "$PWD/tests:/app/tests:ro"   -v "$PWD/pyproject.toml:/app/pyproject.toml:ro" -w /app --entrypoint sh ocr-api:latest   -c "pip install -q --target /tmp/pt pytest pytest-asyncio && PYTHONPATH=/tmp/pt:/app       python -m pytest -q tests/test_page_geometry.py tests/test_layout_filter_paddlex.py"
+```
+
+Every test must pass, none may be skipped: a failure means PaddleX moved a crop,
+rectification or overlap-filter detail SDM replays.
+
 **Apply a security policy:** add an exact version with advisory context to
 `security-constraints.txt`, update the owning build dependencies, rebuild and
 capture again. The generic `security_constraints.py --write` can prepare a pin
