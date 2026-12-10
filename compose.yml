@@ -160,7 +160,7 @@ services:
       OCR_VL_LANES: ${OCR_VL_LANES:-}
       OCR_PAGE_PARALLELISM: ${OCR_PAGE_PARALLELISM:-}
       OCR_LAYOUT_THREADS: ${OCR_LAYOUT_THREADS:-}
-      # Paddle VRAM cap for PP-DocLayoutV3 on the GPU shared with vLLM.
+      # Paddle VRAM cap for PP-DocLayoutV4 on the GPU shared with vLLM.
       FLAGS_gpu_memory_limit_mb: ${OCR_LAYOUT_GPU_MEMORY_MB:-3584}
       OCR_VL_MAX_INFLIGHT: ${OCR_VL_MAX_INFLIGHT:-16}
       OCR_TABLE_REREAD: ${OCR_TABLE_REREAD:-}

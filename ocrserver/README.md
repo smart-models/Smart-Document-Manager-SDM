@@ -222,7 +222,7 @@ descriptions live in [`.env.example`](../.env.example) and
   `page_failed` pages and the next block runs. A client disconnect interrupts
   the running block, starts no other and skips the archive.
 - **Reading quality is checked and reported, and a looping block is read a second time.**
-  `quality.py` judges every parsed page. A median layout-box score under 0.5
+  `quality.py` judges every parsed page. A median layout-box score under 0.55
   yields `layout_low_confidence` (`details.layout_score`, `threshold`): the
   layout model may have left text out, though a dense page of many small blocks
   can score low and be complete. A `table` or `content` block of 0.25
