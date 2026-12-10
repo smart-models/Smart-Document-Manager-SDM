@@ -226,6 +226,8 @@ def build_fingerprint(gpu: GpuInfo | None, env: Mapping[str, str]) -> dict:
                 "vllm_served_model",
                 # Rectification changes the crops the recognizer reads.
                 "layout_rectify",
+                # Calibration reads looping tables again only when it is on.
+                "table_reread",
             )
         },
         "source_digest": _source_digest(),

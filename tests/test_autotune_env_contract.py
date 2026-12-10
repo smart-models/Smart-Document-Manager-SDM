@@ -432,3 +432,16 @@ def test_fingerprint_reuses_one_rectify_mode_and_invalidates_another(monkeypatch
     assert build_fingerprint(None, off) != build_fingerprint(
         None, {"OCR_LAYOUT_RECTIFY": "on"}
     )
+
+
+def test_fingerprint_reuses_one_table_reread_setting_and_invalidates_another(
+    monkeypatch,
+):
+    # Calibration reads looping tables again only when OCR_TABLE_REREAD is on,
+    # so a profile measured with one setting must not be reused with the other.
+    monkeypatch.setattr("ocrserver.autotune.fingerprint._source_digest", lambda: "same")
+    on = {"OCR_TABLE_REREAD": "true"}
+    assert build_fingerprint(None, on) == build_fingerprint(None, on)
+    assert build_fingerprint(None, on) != build_fingerprint(
+        None, {"OCR_TABLE_REREAD": "false"}
+    )

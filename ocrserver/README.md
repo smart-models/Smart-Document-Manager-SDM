@@ -168,7 +168,9 @@ descriptions live in [`.env.example`](../.env.example) and
   `true`, is set in `config.py` alone) reads a looping table or list block a
   second time; `false` only warns. `OCR_LAYOUT_RECTIFY` (`auto`, `on` or `off`;
   empty in the template, default `off` in `config.py`) requests PP-DocLayoutV4
-  page rectification for image uploads only, for every page, or never.
+  page rectification for image uploads only, for every page, or never. Startup
+  calibration reads pages as `/parse` does, with both settings, and both are in
+  the autotune fingerprint: changing either recalibrates once.
 - **S3 storage (`OCR_STORAGE_*`, `OCR_S3_*`)**: `OCR_STORAGE_ENABLED`,
   `OCR_STORAGE_BROWSER_ENABLED`, `OCR_S3_ENDPOINT`, `OCR_S3_BUCKET`, writer and
   browser credentials.
