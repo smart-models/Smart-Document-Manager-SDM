@@ -459,7 +459,9 @@ class ChunkOptions(RagModel):
     preserve_tables: bool = Field(
         default=True,
         description=(
-            "Keep tables whole unless splitting was explicitly requested (e.g. true)"
+            "Keep data tables whole unless splitting was explicitly requested; a "
+            "table of contents over the budget is still divided between rows, each "
+            "entry with its page (e.g. true)"
         ),
     )
     preserve_code_blocks: bool = Field(

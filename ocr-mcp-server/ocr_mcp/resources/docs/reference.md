@@ -156,7 +156,7 @@ coordinate space of `bbox`), `markdown`, `blocks`, `images`, `image_names`,
 request, never the caller). Each block has `type`, `bbox`, `content`,
 `content_tokens`, and nullable `order`, `block_id`, `group_id`,
 `global_block_id`, `global_group_id`, `polygon` (the region's four corners
-from PaddleOCR-VL 1.8; `bbox` is their enclosing rectangle). Unknown block types pass through and must not be discarded. `images`
+from PaddleOCR-VL 1.8; `bbox` is Paddle's own rectangle, which can differ from the corners' extent). Unknown block types pass through and must not be discarded. `images`
 are base64 PNG crops paired with `image_names`, not full-page renders. With
 archiving on, read single crops from the archive's `images/` files with
 `ocr_download_storage_file`, which returns them as images, instead of setting
@@ -202,6 +202,13 @@ or Markdown.
 is nonnegative and below the budget. Margins may instead use `text`. Table
 headers may use `first_row` (an explicit user assumption) or `none`. `source_id`
 and BCP-47 `lang` are metadata, never recognition settings.
+
+With `preserve_tables=true` a data table over the budget is a 422 conflict. A
+table of contents read as a table (explicit page references such as `Pag. 10`,
+`p. 3`, `page 7`) is divided between rows instead, each entry with its page, and
+its chunks carry the `table_index_rows` diagnostic. A figure inside a table cell
+stays in the chunk text as its `<img src="imgs/...">` tag, with its alternative
+text when it says something.
 
 Truncation and partial input:
 
