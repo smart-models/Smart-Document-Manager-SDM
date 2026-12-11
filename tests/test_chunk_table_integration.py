@@ -285,3 +285,64 @@ def test_two_page_references_do_not_make_an_index():
     with pytest.raises(ChunkError) as error:
         run(document(("table", near_index)), max_tokens=150)
     assert error.value.code == "protected_block_exceeds_budget"
+
+
+def test_a_bill_of_materials_with_p_codes_stays_protected():
+    # Product codes P1..P10 read like "p1" page references: a data table must
+    # not be divided because its codes start with P (audit of 9ad82f8).
+    rows = "".join(
+        f"<tr><td>P{n}</td><td>Steel bracket {n}</td><td>{n * 4}</td></tr>"
+        for n in range(1, 11)
+    )
+    materials = (
+        "<table><tr><td>Code</td><td>Description</td><td>Qty</td></tr>" + rows
+    ) + "</table>"
+    with pytest.raises(ChunkError) as error:
+        run(document(("table", materials)), max_tokens=150)
+    assert error.value.code == "protected_block_exceeds_budget"
+
+
+@pytest.mark.parametrize(
+    ("text", "is_reference"),
+    [
+        ("Pag. 10", True),
+        ("pag 5", True),
+        ("Pagina 12", True),
+        ("p. 3", True),
+        ("pp. 120", True),
+        ("page 7", True),
+        ("pg. 8", True),
+        ("S. 12", True),
+        ("Seite 4", True),
+        ("P1", False),
+        ("p10", False),
+        ("S3", False),
+        ("12", False),
+        ("Pag.", False),
+        ("Pag. 10 bis", False),
+    ],
+)
+def test_only_an_explicit_page_marker_with_a_number_is_a_page_reference(
+    text, is_reference
+):
+    from ocrserver.chunking.tables import PAGE_REFERENCE
+
+    assert (PAGE_REFERENCE.fullmatch(text) is not None) is is_reference
+
+
+@pytest.mark.parametrize("references", [2, 3])
+def test_an_index_needs_three_page_references(references):
+    # Index-shaped: every cell is an entry followed by its page, or that page.
+    table = (
+        "<table>"
+        + "".join(
+            _index_row((f"Entry number {n} text", n + 1)) for n in range(references)
+        )
+        + "</table>"
+    )
+    if references == 3:
+        assert len(run(document(("table", table)), max_tokens=90)["chunks"]) == 3
+        return
+    with pytest.raises(ChunkError) as error:
+        run(document(("table", table)), max_tokens=90)
+    assert error.value.code == "protected_block_exceeds_budget"

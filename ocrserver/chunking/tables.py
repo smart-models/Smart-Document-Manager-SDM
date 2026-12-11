@@ -77,8 +77,12 @@ class TableDocument:
 
 
 # A cell that is only an explicit page reference: "Pag. 10", "p. 3", "page 7",
-# "S. 12". A bare number is not one: data tables are full of them.
-PAGE_REFERENCE = re.compile(r"(?:pag(?:ina|e)?|pp?|pg|s|seite)\.?\s*\d{1,4}", re.I)
+# "S. 12". A bare number is not one, nor a letter and a number ("P10", "S3"):
+# data tables are full of amounts and product codes. One-letter markers need
+# their full stop.
+PAGE_REFERENCE = re.compile(
+    r"(?:pag(?:ina|e)?\.?|pg\.?|pp\.|p\.|s\.|seite)\s*\d{1,4}", re.I
+)
 # Fewest page references that make a table an index rather than a stray cell.
 MIN_PAGE_REFERENCES = 3
 
