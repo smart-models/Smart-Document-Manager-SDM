@@ -77,7 +77,7 @@ Run all commands from `frontend/`:
 | Variable / File | Default | Effect |
 |---|---|---|
 | `EXPOSE_FRONTEND` (in `.env`) | `true` | Mounts `frontend/dist/` at `/` and `/assets/*` in `ocr_server.py` |
-| `OCR_UI_BASE_URL` | unset | Base URL required when running `npm run test:live` (e.g. `http://127.0.0.1:8020`) |
+| `OCR_UI_BASE_URL` | unset | Base URL required when running `npm run test:live` (e.g. `http://127.0.0.1:8020`, no trailing slash) |
 | `playwright.config.mjs` | `http://127.0.0.1:8129` | Selects `mock` project by default and propagates `_OCR_PLAYWRIGHT_LIVE_RUN=1` when `--project=live` is requested |
 
 ## Behaviour contracts
@@ -120,7 +120,12 @@ Run all commands from `frontend/`:
   walk instead of looping.
 - Live specs (`*-live.spec.mjs`) are excluded from the default `mock` project
   and run only when `--project=live` is explicitly selected (`tests/playwright-config.test.mjs`
-  enforces this separation).
+  enforces this separation). All 13 cases need the full stack with storage and
+  its browser enabled; `storage-live` also needs `OCR_STORAGE_SAVE_INPUT=true`
+  (it downloads the archived original), and `rag-repair-live` the fixture that
+  `python scripts/prepare_rag_live_fixture.py build` makes from three pinned
+  public PDFs (`clean` removes its archives afterwards). The suite creates and
+  deletes its own archives.
 - Every E2E acceptance case has an `SDM-<SER>-NNN` ID in
   `tests/testbook/test-book-e2e.md` and a disposition in
   `coverage-contract.json` (`owners` or a reasoned `exclusion`);

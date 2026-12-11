@@ -8,7 +8,7 @@ test.use({ trace: "off" });
 
 for (const name of ["irs-1040-2025", "bert", "istat-rapporto-2025-cap1-pages001-020"]) {
   test(`real ${name}: split, View, undo, recut, save and reload`, async ({ page, request }) => {
-    test.setTimeout(180_000);
+    test.setTimeout(480_000);
     page.setDefaultTimeout(15_000);
     const corpus = JSON.parse(await readFile(path.join(resultDir, "corpus.json"), "utf8"));
     const source = corpus.documents.find(d => d.response_file === `${name}.response.json`);
@@ -118,9 +118,12 @@ for (const name of ["irs-1040-2025", "bert", "istat-rapporto-2025-cap1-pages001-
     expect(rag.chunks.slice(groupNumber - 1, groupNumber - 1 + previews.length).map(c => c.text)).toEqual(previews);
     expect(rag.chunks.length).toBe(value.chunk_count);
     expect(JSON.stringify(rag)).not.toContain("[object Object]");
+    // Refresh is disabled until every archive of the store was read: allow
+    // for a host with hundreds of them.
+    await expect(page.locator("#rag-storage-refresh")).toBeEnabled({ timeout: 120_000 });
     await page.locator("#rag-storage-refresh").click();
     const refined = page.locator("#rag-storage-files tbody tr").filter({ hasText: value.file.name });
-    await expect(refined).toHaveCount(1, { timeout: 30_000 });
+    await expect(refined).toHaveCount(1, { timeout: 120_000 });
     await refined.getByRole("button", { name: /^Preview and select/ }).click();
     await expect(page.locator("#rag-selected-json-summary")).toHaveText(value.file.name);
     expect(errors).toEqual([]);
