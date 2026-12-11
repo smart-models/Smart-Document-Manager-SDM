@@ -346,3 +346,84 @@ def test_an_index_needs_three_page_references(references):
     with pytest.raises(ChunkError) as error:
         run(document(("table", table)), max_tokens=90)
     assert error.value.code == "protected_block_exceeds_budget"
+
+
+def _fragment_intervals(monkeypatch, table, **options):
+    """Provenance intervals held by a table's fragments, through the chunker."""
+    from ocrserver.chunking import engine
+
+    seen = []
+    original = engine.section_fragments
+
+    def recording(section, chunk_options, work):
+        fragments = original(section, chunk_options, work)
+        seen.extend(fragments)
+        return fragments
+
+    monkeypatch.setattr(engine, "section_fragments", recording)
+    chunks = run(document(("table", table)), **options)["chunks"]
+    assert len(chunks) > 1
+    return sum(len(fragment.ignored_source_ranges) for fragment in seen), seen
+
+
+@pytest.mark.parametrize("rows", [10, 20, 40])
+def test_divided_rows_hold_their_own_provenance_not_the_whole_table(monkeypatch, rows):
+    # Audit of 9ad82f8: 210, 820 and 3,240 intervals for 10, 20 and 40 rows.
+    index = (
+        "<table>"
+        + "".join(_index_row((f"Entry {n} text", n + 1)) for n in range(rows))
+        + "</table>"
+    )
+    count, fragments = _fragment_intervals(monkeypatch, index, max_tokens=150)
+    assert len(fragments) == rows
+    # One row holds its markup between cells: three intervals at most.
+    assert count <= 3 * rows + 1
+    # Every character of the source is still accounted for, once.
+    intervals = sorted(
+        (start, end)
+        for fragment in fragments
+        for _, start, end in fragment.ignored_source_ranges
+    )
+    cells = [
+        (span["start"], span["end"])
+        for fragment in fragments
+        for span in fragment.source_spans
+        if span["role"] == "table_cell"
+    ]
+    position = 0
+    for start, end in sorted(intervals + cells):
+        assert start <= position
+        position = max(position, end)
+    assert position == len(index)
+
+
+def test_cells_of_a_divided_row_share_one_set_of_intervals(monkeypatch):
+    wide = (
+        "<table>"
+        + "".join(
+            f"<tr><td>Row {n} " + "word " * 12 + f"</td><td>{n} kg</td></tr>"
+            for n in range(6)
+        )
+        + "</table>"
+    )
+    count, fragments = _fragment_intervals(
+        monkeypatch, wide, max_tokens=90, preserve_tables=False
+    )
+    assert len(fragments) > 6
+    assert count <= 3 * 6 + 1
+
+
+@pytest.mark.parametrize("max_tokens", [60, 200])
+def test_rows_without_cells_do_not_become_chunks(max_tokens):
+    table = (
+        "<table><tr></tr><tr><td>Alpha one two</td></tr>"
+        "<tr></tr><tr><td>Beta three four</td></tr><tr></tr></table>"
+    )
+    chunks = run(
+        document(("table", table)), max_tokens=max_tokens, preserve_tables=False
+    )["chunks"]
+    texts = [chunk["text"] for chunk in chunks]
+    assert all("<td>" in text for text in texts)
+    assert len(texts) == (2 if max_tokens == 60 else 1)
+    joined = "".join(texts)
+    assert "Alpha one two" in joined and "Beta three four" in joined
