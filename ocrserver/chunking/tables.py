@@ -23,6 +23,8 @@ class _TextRun:
     start: int
     end: int
     html_text: str | None = None
+    # An image's original tag, written back whole so its file stays reachable.
+    markup: str | None = None
 
 
 @dataclass(frozen=True)
@@ -151,6 +153,10 @@ def _error(reason: str) -> None:
     )
 
 
+# Alternative texts that say nothing about the figure (PaddleX writes "Image").
+GENERIC_ALTERNATIVES = frozenset({"", "image", "img", "figure", "picture", "photo"})
+
+
 class _TableParser(HTMLParser):
     def __init__(self, source: str, max_cells: int) -> None:
         super().__init__(convert_charrefs=False)
@@ -195,10 +201,18 @@ class _TableParser(HTMLParser):
             )
         elif tag == "img":
             # PaddleOCR-VL 1.8 can place a cropped figure inside a table cell.
-            # It carries no text: left out of the cell's value, its markup
-            # stays in the ignored source ranges, so provenance still covers it.
+            # Its alternative text, unless generic, is part of the cell's value;
+            # its tag is written back in the chunk (see _Renderer.value).
             if self.cell is None:
                 _error("image_outside_cell")
+            start = self._source_offset()
+            markup = self.get_starttag_text()
+            alternative = " ".join((dict(attrs).get("alt") or "").split())
+            if alternative.casefold() in GENERIC_ALTERNATIVES:
+                alternative = ""
+            self.cell["runs"].append(
+                _TextRun(alternative, start, start + len(markup), markup=markup)
+            )
         elif tag == "table":
             if self.seen:
                 _error("nested_or_multiple_tables")
@@ -613,10 +627,29 @@ class _Renderer:
         value_slice: tuple[int, int] | None = None,
     ) -> None:
         """Render a decoded cell slice while preserving entity source ranges."""
-        begin, end = value_slice if value_slice is not None else (0, len(cell.value))
+        size = len(cell.value)
+        begin, end = value_slice if value_slice is not None else (0, size)
         offset = 0
+        written = False
         for run in cell.runs:
             next_offset = offset + len(run.text)
+            if run.markup is not None and role == "table_cell":
+                # An image is written as its tag, which carries the figure's
+                # file, when the slice holds all its alternative text; with no
+                # text, when the slice holds its position. A slice through the
+                # alternative text writes that text alone, mapped to the tag.
+                whole = (
+                    begin <= offset and next_offset <= end
+                    if run.text
+                    else begin <= offset < end or offset == end == size
+                )
+                if whole:
+                    self.append(
+                        run.markup, cell=cell, start=run.start, end=run.end, role=role
+                    )
+                    written = True
+                    offset = next_offset
+                    continue
             left, right = max(begin, offset), min(end, next_offset)
             if left < right:
                 value = run.text[left - offset : right - offset]
@@ -644,7 +677,7 @@ class _Renderer:
                     role=role,
                 )
             offset = next_offset
-        if not cell.value:
+        if not cell.value and not written:
             self.append("", cell=cell, start=cell.start, end=cell.start, role=role)
 
     def headers(self, cells: tuple[TableCell, ...]) -> None:

@@ -224,15 +224,15 @@ def test_rendering_cannot_cut_through_a_rowspan_group():
     assert error.value.details["reason"] == "row_range_splits_rowspan"
 
 
-@pytest.mark.parametrize(
-    "image",
-    [
-        # As PaddleOCR-VL 1.8 writes it, stray quote included (IRS Form 943-V).
-        '<img src="imgs/img_in_image_box_1740_2048_1934_2112.jpg" alt="Image"" />',
-        '<img src="imgs/a.jpg" alt="Image">',
-    ],
-)
-def test_an_image_inside_a_cell_is_ignored_markup_not_an_unsplittable_table(image):
+GENERIC_IMAGES = [
+    # As PaddleOCR-VL 1.8 writes it, stray quote included (IRS Form 943-V).
+    '<img src="imgs/img_in_image_box_1740_2048_1934_2112.jpg" alt="Image"" />',
+    '<img src="imgs/a.jpg">',
+]
+
+
+@pytest.mark.parametrize("image", GENERIC_IMAGES)
+def test_a_generic_image_in_a_cell_keeps_its_markup_without_text(image):
     source = (
         "<table><tr><td>Form 943-V</td><td>Payment Voucher</td></tr>"
         f"<tr><td>Don't staple</td><td>{image}</td></tr></table>"
@@ -245,12 +245,56 @@ def test_an_image_inside_a_cell_is_ignored_markup_not_an_unsplittable_table(imag
         "Don't staple",
         "",
     ]
-    start = source.index("<img")
-    assert any(
-        begin <= start and start + len(image) <= end
-        for begin, end in table.ignored_source_ranges
+    rendered = render_rows(table, 0, 2, header_policy="none")
+    assert f"<td>{image}</td>" in rendered.text
+    start = source.index(image)
+    image_span = next(
+        s for s in rendered.spans if rendered.text[s.text_start : s.text_end] == image
     )
-    assert "<img" not in render_rows(table, 0, 2, header_policy="none").text
+    assert (image_span.start, image_span.end) == (start, start + len(image))
+    assert image_span.role == "table_cell"
+    assert not any(
+        a < start + len(image) and start < b for a, b in table.ignored_source_ranges
+    )
+
+
+RESULT_IMAGE = '<img src="imgs/esito.png" alt="Respinto" />'
+RESULT_TABLE = (
+    "<table><tr><td>Pratica</td><td>Esito</td></tr>"
+    f"<tr><td>12/2026</td><td>{RESULT_IMAGE}</td></tr></table>"
+)
+
+
+def test_a_meaningful_alternative_text_is_the_cell_value_with_its_reference():
+    table = parse_table(RESULT_TABLE, max_logical_cells=100)
+    cell = table.cells[3]
+    assert cell.value == "Respinto"
+
+    rows = render_rows(table, 0, 2, header_policy="none")
+    assert RESULT_IMAGE in rows.text
+    start = RESULT_TABLE.index(RESULT_IMAGE)
+    span = next(s for s in rows.spans if s.start == start)
+    assert rows.text[span.text_start : span.text_end] == RESULT_IMAGE
+    assert span.end == start + len(RESULT_IMAGE)
+
+    # The cell rendering of an explicit division keeps text and reference too.
+    alone = render_cell(table, cell, None, header_policy="none")
+    assert RESULT_IMAGE in alone.text
+    # A slice of the value is text; its source span still covers the image.
+    part = render_cell(table, cell, (0, 4), header_policy="none")
+    assert "Resp" in part.text and "Respinto" not in part.text
+    assert any(
+        (s.start, s.end) == (start, start + len(RESULT_IMAGE)) for s in part.spans
+    )
+
+
+def test_an_image_header_repeats_its_alternative_text():
+    table = parse_table(
+        f"<table><tr><th>{RESULT_IMAGE}</th></tr><tr><td>A</td></tr></table>",
+        max_logical_cells=100,
+    )
+    second = render_rows(table, 1, 2, header_policy="declared")
+    assert second.text.startswith("Respinto")
 
 
 def test_an_image_outside_a_cell_is_still_rejected():

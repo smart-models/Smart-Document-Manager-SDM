@@ -3,6 +3,7 @@
 import json
 
 import httpx
+import pytest
 
 from ocr_server import create_app
 from ocrserver.chunking.canonical import canonical_bytes
@@ -383,3 +384,42 @@ async def test_direct_parse_refuses_long_office_input_after_conversion_before_in
     assert converted == ["docx"]
     assert pipeline.calls == []
     assert not runtime.calls
+
+
+@pytest.mark.parametrize(
+    ("options", "count"),
+    [
+        # The word-counting test tokenizer: the whole table, its rows, its cells.
+        ({"max_tokens": 512}, 1),
+        ({"max_tokens": 9, "preserve_tables": False}, 3),
+        ({"max_tokens": 8, "preserve_tables": False}, 5),
+    ],
+)
+async def test_a_figure_in_a_table_cell_keeps_its_text_and_file(options, count):
+    # PaddleOCR-VL 1.8 puts a cropped figure in a cell; /chunk must not drop
+    # what it says nor the file it points to (audit of 9ad82f8).
+    image = '<img src="imgs/esito.png" alt="Respinto" />'
+    table = (
+        "<table><tr><td>Pratica</td><td>Esito</td></tr>"
+        f"<tr><td>12/2026 ufficio nord di Milano centro</td><td>{image}</td></tr>"
+        "<tr><td>13/2026 ufficio sud</td><td>Accolto</td></tr></table>"
+    )
+    app, _, _ = setup()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/chunk",
+            json={"parsed_document": document(("table", table)), "options": options},
+        )
+    assert response.status_code == 200, response.text
+    chunks = response.json()["chunks"]
+    assert len(chunks) == count
+    [holder] = [chunk for chunk in chunks if "Respinto" in chunk["text"]]
+    assert image in holder["text"]
+    start = table.index(image)
+    assert any(
+        span["role"] == "table_cell"
+        and (span["start"], span["end"]) == (start, start + len(image))
+        for span in holder["source_spans"]
+    )
