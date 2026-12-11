@@ -3,7 +3,7 @@ import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { test, expect } from "@playwright/test";
 
 const root = path.resolve(import.meta.dirname, "../..");
-const resultDir = path.join(root, "benchmarks/results/rag-tests-2026-10-03");
+const resultDir = path.join(root, "benchmarks/results/rag-live");
 test.use({ trace: "off" });
 
 for (const name of ["irs-1040-2025", "bert", "istat-rapporto-2025-cap1-pages001-020"]) {
@@ -19,7 +19,7 @@ for (const name of ["irs-1040-2025", "bert", "istat-rapporto-2025-cap1-pages001-
     page.on("pageerror", e => errors.push(e.message));
     await page.addInitScript(value => { if (value) sessionStorage.setItem("ocr_api_key", value); }, token);
     await page.goto("/#rag");
-    await page.locator("#rag-storage-search").fill(name);
+    await page.locator("#rag-storage-search").fill(source.job_id);
     const original = page.locator("#rag-storage-files tbody tr").filter({ hasText: "json_rag.json" });
     await expect(original).toHaveCount(1, { timeout: 30_000 });
     await original.getByRole("button", { name: /^Preview and select/ }).click();

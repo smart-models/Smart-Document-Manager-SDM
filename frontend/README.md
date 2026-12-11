@@ -124,7 +124,8 @@ Run all commands from `frontend/`:
   its browser enabled; `storage-live` also needs `OCR_STORAGE_SAVE_INPUT=true`
   (it downloads the archived original), and `rag-repair-live` the fixture that
   `python scripts/prepare_rag_live_fixture.py build` makes from three pinned
-  public PDFs (`clean` removes its archives afterwards). The suite creates and
+  public PDFs in `benchmarks/results/rag-live/` (`clean` removes its archives
+  afterwards). The suite creates and
   deletes its own archives.
 - Every E2E acceptance case has an `SDM-<SER>-NNN` ID in
   `tests/testbook/test-book-e2e.md` and a disposition in

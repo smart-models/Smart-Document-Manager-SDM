@@ -4,7 +4,7 @@ The suite repairs stored ``json_rag`` of three public documents. This script
 makes that fixture from scratch, on any host with the full stack (storage
 enabled): it downloads the pinned PDFs, checks their SHA-256, parses them
 through ``/parse`` so the API archives them, and writes ``corpus.json`` with
-the responses under ``benchmarks/results/rag-tests-2026-10-03`` (gitignored),
+the responses under ``benchmarks/results/rag-live`` (gitignored),
 where the suite reads them.
 
     python scripts/prepare_rag_live_fixture.py build
@@ -31,7 +31,7 @@ from dotenv import dotenv_values
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "benchmarks/cache/rag-live"
-OUTPUT = ROOT / "benchmarks/results/rag-tests-2026-10-03"
+OUTPUT = ROOT / "benchmarks/results/rag-live"
 CORPUS = OUTPUT / "corpus.json"
 
 # name the suite searches -> (public URL, SHA-256, first pages to keep or None)
