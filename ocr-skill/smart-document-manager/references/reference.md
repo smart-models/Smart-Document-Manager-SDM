@@ -206,9 +206,12 @@ and BCP-47 `lang` are metadata, never recognition settings.
 With `preserve_tables=true` a data table over the budget is a 422 conflict. A
 table of contents read as a table (explicit page references such as `Pag. 10`,
 `p. 3`, `page 7`) is divided between rows instead, each entry with its page, and
-its chunks carry the `table_index_rows` diagnostic. A figure inside a table cell
-stays in the chunk text as its `<img src="imgs/...">` tag, with its alternative
-text when it says something.
+its chunks carry the `table_index_rows` diagnostic. A figure in a table cell
+keeps its original `<img>` tag and file reference when the cell fits. When
+cell splitting is enabled and a cell exceeds the budget, the chunker tries
+the figure's meaningful alternative text
+before splitting the value. In that representation the source span points to
+the original tag, where the file reference can be recovered.
 
 Truncation and partial input:
 

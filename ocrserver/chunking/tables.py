@@ -625,6 +625,7 @@ class _Renderer:
         *,
         role: str = "table_cell",
         value_slice: tuple[int, int] | None = None,
+        use_image_alt: bool = False,
     ) -> None:
         """Render a decoded cell slice while preserving entity source ranges."""
         size = len(cell.value)
@@ -633,7 +634,11 @@ class _Renderer:
         written = False
         for run in cell.runs:
             next_offset = offset + len(run.text)
-            if run.markup is not None and role == "table_cell":
+            if (
+                run.markup is not None
+                and role == "table_cell"
+                and not (use_image_alt and run.text)
+            ):
                 # An image is written as its tag, which carries the figure's
                 # file, when the slice holds all its alternative text; with no
                 # text, when the slice holds its position. A slice through the
@@ -770,6 +775,7 @@ def render_cell(
     value_slice: tuple[int, int] | None,
     *,
     header_policy: str,
+    use_image_alt: bool = False,
 ) -> Rendered:
     """Render one cell or decoded value slice, with original grid coordinates."""
     if header_policy not in ("declared", "first_row", "none"):
@@ -806,5 +812,5 @@ def render_cell(
             and cell.column < header.column + header.colspan
         )
     )
-    renderer.value(cell, value_slice=value_slice)
+    renderer.value(cell, value_slice=value_slice, use_image_alt=use_image_alt)
     return renderer.finish()

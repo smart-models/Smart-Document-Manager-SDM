@@ -132,7 +132,7 @@ def _cell_fragments(source, table, cells, section, options, work, diagnostics):
     result = []
     for cell in cells:
 
-        def make(left, right):
+        def make(left, right, *, use_image_alt=False):
             return _fragment(
                 source,
                 render_cell(
@@ -140,6 +140,7 @@ def _cell_fragments(source, table, cells, section, options, work, diagnostics):
                     cell,
                     (left, right),
                     header_policy=options.table_header_policy,
+                    use_image_alt=use_image_alt,
                 ),
                 diagnostics=diagnostics,
                 ignored=(),
@@ -147,6 +148,10 @@ def _cell_fragments(source, table, cells, section, options, work, diagnostics):
 
         whole = make(0, len(cell.value))
         required = _count(section, whole, work)
+        has_image_alt = any(run.markup is not None and run.text for run in cell.runs)
+        if required > options.max_tokens and has_image_alt:
+            whole = make(0, len(cell.value), use_image_alt=True)
+            required = _count(section, whole, work)
         if required <= options.max_tokens:
             result.append(whole)
         elif not cell.value:
@@ -156,8 +161,20 @@ def _cell_fragments(source, table, cells, section, options, work, diagnostics):
                 details=budget_details(source.reference(), options, required),
             )
         else:
+
+            def fitting_slice(left, right):
+                fragment = make(left, right)
+                if (
+                    has_image_alt
+                    and _count(section, fragment, work) > options.max_tokens
+                ):
+                    return make(left, right, use_image_alt=True)
+                return fragment
+
             try:
-                result.extend(split_value(cell.value, make, section, options, work))
+                result.extend(
+                    split_value(cell.value, fitting_slice, section, options, work)
+                )
             except ChunkError as error:
                 if error.code not in (
                     "unsplittable_content",

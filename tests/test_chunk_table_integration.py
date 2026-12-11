@@ -47,6 +47,25 @@ def run(source, **options):
     return chunk_document(source, ChunkOptions(**options), CharacterTokenizer())
 
 
+@pytest.mark.parametrize("alternative", ["X", "Respinto", "Respinto " * 7 + "oggi"])
+def test_oversized_figure_tag_keeps_its_alternative_and_source(alternative):
+    path = "imgs/img_in_image_box_1740_2048_1934_2112.jpg"
+    tag = f'<img src="{path}" alt="{alternative}"/>'
+    table = f"<table><tr><td>{tag}</td></tr></table>"
+    chunks = run(document(("table", table)), max_tokens=48, preserve_tables=False)[
+        "chunks"
+    ]
+    parts = []
+    for chunk in chunks:
+        assert chunk["token_count"] <= 48
+        for span in chunk["source_spans"]:
+            assert table[span["start"] : span["end"]] == tag
+            parts.append(chunk["text"][span["text_start"] : span["text_end"]])
+    assert "".join(parts) == alternative
+    if alternative in {"X", "Respinto"}:
+        assert parts == [alternative]
+
+
 def test_protected_table_conflict_is_atomic_and_permissive_overflow_is_isolated():
     table = "<table><tr><td>" + "one two three four " * 5 + "</td></tr></table>"
     source = document(("text", "before"), ("table", table), ("text", "after"))
