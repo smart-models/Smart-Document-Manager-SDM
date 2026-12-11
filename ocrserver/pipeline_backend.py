@@ -435,11 +435,14 @@ class PipelineBackend:
                 break
             position = positions[suspect["block_id"]]
             block = page["blocks"][position]
-            # Same region, orientation and rectification as the first reading.
-            crop = region_crop(array, block, page.get("geometry"))
-            if not crop.size:
-                continue
+            # One block's failure, its crop included, keeps its first reading
+            # and leaves the page's other suspects to be read again.
             try:
+                # Same region, orientation and rectification as the first
+                # reading.
+                crop = region_crop(array, block, page.get("geometry"))
+                if not crop.size:
+                    continue
                 results = list(
                     pipeline.predict(
                         crop,

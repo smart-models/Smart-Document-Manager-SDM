@@ -99,10 +99,9 @@ def region_crop(page: np.ndarray, block: Block, geometry: dict | None) -> np.nda
     try:
         from paddlex.inference.pipelines.components import CropByBoxes
     except ImportError as exc:
-        absent = (
-            isinstance(exc, ModuleNotFoundError)
-            and (exc.name or "").split(".")[0] == "paddlex"
-        )
+        # Only the paddlex package itself missing is the offline case; a
+        # missing paddlex submodule means PaddleX moved the cropper.
+        absent = isinstance(exc, ModuleNotFoundError) and exc.name == "paddlex"
         global _warned
         if not absent and not _warned:
             _warned = True

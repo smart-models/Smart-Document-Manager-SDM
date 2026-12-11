@@ -1267,3 +1267,31 @@ async def test_second_look_reads_the_region_returned_by_region_crop(monkeypatch)
     ((shape, _options),) = pipeline.rereads
     assert shape == (37, 53, 3)
     await backend.aclose(1)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_crop_of_one_block_leaves_the_page_other_rereads(monkeypatch):
+    calls = []
+
+    def fail_first(page, block, geometry):
+        calls.append(tuple(block.bbox))
+        if len(calls) == 1:
+            raise RuntimeError("degenerate quad")
+        return np.full((37, 53, 3), 255, dtype=np.uint8)
+
+    monkeypatch.setattr("ocrserver.pipeline_backend.region_crop", fail_first)
+    page = PaddlePage(
+        PaddleBlock("table", [100, 200, 1100, 1200], STUB),
+        PaddleBlock("table", [100, 1300, 1100, 2100], STUB),
+    )
+    pipeline = RereadPipeline([page])
+    backend = reread_backend(pipeline)
+
+    [result] = await backend.parse_document([PAGE], 1, 120, 600, reread=True)
+
+    assert len(calls) == 2
+    assert len(pipeline.rereads) == 1
+    # "skipped": the reading failed (quality docstring), the first one stays.
+    assert [s["reread"] for s in result["quality"]["suspects"]] == ["skipped", "kept"]
+    assert result["blocks"][1].content == FULL
+    await backend.aclose(1)
