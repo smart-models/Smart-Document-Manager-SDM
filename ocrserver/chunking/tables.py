@@ -59,6 +59,7 @@ class TableDocument:
     ignored_source_ranges: tuple[tuple[int, int], ...]
     markdown_alignment: tuple[str, ...] = ()
     _rows: tuple[tuple[TableCell, ...], ...] = field(init=False, repr=False)
+    _row_boundaries: frozenset[int] = field(init=False, repr=False)
     _headers: tuple[TableCell, ...] = field(init=False, repr=False)
     _cell_positions: Mapping[tuple[int, int], TableCell] = field(init=False, repr=False)
 
@@ -68,6 +69,11 @@ class TableDocument:
         for cell in self.cells:
             rows[cell.row].append(cell)
         object.__setattr__(self, "_rows", tuple(tuple(row) for row in rows))
+        object.__setattr__(
+            self,
+            "_row_boundaries",
+            frozenset({0, *(end for _, end in self.row_groups)}),
+        )
         object.__setattr__(
             self, "_headers", tuple(cell for cell in self.cells if cell.header)
         )
@@ -111,6 +117,8 @@ def is_page_index(table: TableDocument) -> bool:
         cells = sorted(row, key=lambda cell: cell.column)
         for position, cell in enumerate(cells):
             if not cell.value.strip():
+                if any(run.markup is not None for run in cell.runs):
+                    return False  # A figure without a caption is still data.
                 continue
             if _is_page_reference(cell):
                 references += 1
@@ -392,6 +400,11 @@ class _TableParser(HTMLParser):
 
     def unknown_decl(self, data: str) -> None:
         _error("unsupported_declaration")
+
+    def handle_comment(self, data: str) -> None:
+        # Python 3.14 reports an unknown marked section as a bogus comment.
+        if self.source.startswith("<![", self._source_offset()):
+            _error("malformed_marked_section")
 
 
 def _ignored_ranges(source: str, cells: tuple[TableCell, ...]) -> tuple:
@@ -725,8 +738,7 @@ def render_rows(
         raise ValueError("Unknown table header policy")
     if not 0 <= start < end <= table.row_count:
         raise ValueError("Invalid half-open table row range")
-    boundaries = {0, *(group_end for _, group_end in table.row_groups)}
-    if start not in boundaries or end not in boundaries:
+    if start not in table._row_boundaries or end not in table._row_boundaries:
         _error("row_range_splits_rowspan")
     declared = table._headers
     method = "declared" if declared and header_policy != "none" else header_policy

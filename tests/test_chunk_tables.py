@@ -122,6 +122,11 @@ def test_ambiguous_tables_are_rejected_with_a_stable_domain_error(source):
     assert error.value.details["reason"]
 
 
+def test_real_comments_can_contain_declaration_like_text():
+    source = "<table><tr><td>A<!-- <![custom]> -->B</td></tr></table>"
+    assert parse_table(source, max_logical_cells=1).cells[0].value == "AB"
+
+
 def test_an_empty_cell_is_preserved_but_a_nonempty_cell_cannot_emit_an_empty_slice():
     source = "<table><tr><td></td><td>value</td></tr></table>"
     table = parse_table(source, max_logical_cells=2)

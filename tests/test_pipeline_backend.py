@@ -138,10 +138,12 @@ def test_quad_feeds_polygon_when_contour_is_missing():
     assert block.bbox == [5.0, 20.0, 110.0, 80.0]
 
 
-def test_eight_value_bbox_becomes_its_rectangle_and_keeps_its_vertices():
-    [block] = normalize_blocks(
-        [{"block_label": "text", "block_bbox": [10, 20, 110, 30, 105, 80, 5, 70]}]
-    )
+@pytest.mark.parametrize(
+    "bbox",
+    [[10, 20, 110, 30, 105, 80, 5, 70], [[10, 20], [110, 30], [105, 80], [5, 70]]],
+)
+def test_quad_bbox_becomes_its_rectangle_and_keeps_its_vertices(bbox):
+    [block] = normalize_blocks([{"block_label": "text", "block_bbox": bbox}])
     assert block.bbox == [5.0, 20.0, 110.0, 80.0]
     assert block.polygon == [[10.0, 20.0], [110.0, 30.0], [105.0, 80.0], [5.0, 70.0]]
     assert quality.megapixels(block.bbox) > 0

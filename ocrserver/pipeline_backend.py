@@ -112,8 +112,8 @@ def normalize_blocks(raw_blocks: list[dict]) -> list[Block]:
     pixels of the page the layout model received. PP-DocLayoutV4 regresses a
     quadrilateral per region; PaddleX serializes it as ``block_quad`` and, when
     a contour exists, ``block_polygon_points``. ``polygon`` keeps the contour
-    when present, otherwise the quadrilateral. A ``block_bbox`` carrying more
-    than four values (vertices) becomes its enclosing rectangle and, when no
+    when present, otherwise the quadrilateral. A ``block_bbox`` carrying flat
+    or paired vertices becomes its enclosing rectangle and, when no
     more specific geometry exists, also the block's ``polygon``; a block with
     no rectangle at all gets the one enclosing its polygon. Coordinates
     are kept as Paddle gave them, even outside the page: they are provenance.
@@ -125,7 +125,7 @@ def normalize_blocks(raw_blocks: list[dict]) -> list[Block]:
         coord = raw.get("block_bbox") or raw.get("coordinate") or raw.get("bbox") or []
         quad = raw.get("block_quad")
         polygon = raw.get("block_polygon_points") or (_points(quad) if quad else None)
-        if len(coord) > 4:
+        if len(coord) > 4 or (coord and isinstance(coord[0], (list, tuple))):
             bbox = _rectangle(coord)
             polygon = polygon or _points(coord)
         elif coord:

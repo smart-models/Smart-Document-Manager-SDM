@@ -291,6 +291,16 @@ def test_a_data_table_over_budget_stays_protected():
     assert error.value.code == "protected_block_exceeds_budget"
 
 
+def test_image_only_status_column_keeps_a_data_table_protected():
+    rows = "".join(
+        f'<tr><td>Report {n}</td><td>Pag. {n}</td><td><img src="{n}.png"></td></tr>'
+        for n in range(1, 5)
+    )
+    with pytest.raises(ChunkError) as error:
+        run(document(("table", f"<table>{rows}</table>")), max_tokens=125)
+    assert error.value.code == "protected_block_exceeds_budget"
+
+
 def test_two_page_references_do_not_make_an_index():
     near_index = (
         "<table>"
