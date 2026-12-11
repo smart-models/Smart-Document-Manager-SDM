@@ -35,7 +35,9 @@ runs in the `ocr-api` container after `vllm-paddleocr` becomes healthy.
    sequences is 16 below 16 GiB, 32 from 16 GiB and 64 from 24 GiB.
 3. **Immutable model revision pin.** `DEFAULT_MODEL_REVISION`
    (`104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5`) is passed to `--revision` so a
-   cold start never pulls a moving upstream branch.
+   cold start never pulls a moving upstream branch. When upgrading from 1.6,
+   clear an explicit 1.6 `OCR_VLLM_MODEL_REVISION` override to use the 1.8
+   default. A revision override must exist in the selected model repository.
 4. **Trusted per-request multimodal kwargs.** The generated command includes
    `--trust-request-mm-kwargs` because `ocrserver/vllm_client.py` sends
    `mm_processor_kwargs` (`min_pixels`/`max_pixels`) on every request; the only

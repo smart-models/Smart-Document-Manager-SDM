@@ -4,6 +4,10 @@
 
 <h1 align="center">Smart Document Manager (SDM)</h1>
 
+**Development status.** This branch integrates PaddleOCR-VL 1.8 into SDM
+1.1.0. Release awaits upstream confirmation of the model weights’ licence
+and the maintainers’ assessment of model maturity.
+
 ## 💡 What is it?
 
 **Smart Document Manager (SDM)** aims to be the shortest path from a pile of
@@ -59,9 +63,10 @@ make a cloud-hosted agent private.
 * **Prepare a RAG corpus without writing a chunker.** An explicit chunking
   step packs the parse output into token-bounded, section-aware units —
   counted with the model's own tokenizer, deterministic, on CPU, without
-  calling the model again. Tables and code blocks stay whole, page furniture
-  stays out of the body, and every chunk keeps its provenance: document,
-  page, block and section. You can refine the cuts by hand afterwards; the
+  calling the model again. By default, data tables and code blocks stay whole.
+  A recognized table of contents can split between entries so each entry stays
+  with its page reference. Page furniture stays out of the body, and every
+  chunk keeps its document, page, block and section provenance. You can refine the cuts by hand afterwards; the
   model is never re-run.
 * **Give a coding agent eyes for documents — and let it drive.** With the MCP
   server enabled, Claude Code or any other MCP client operates the whole

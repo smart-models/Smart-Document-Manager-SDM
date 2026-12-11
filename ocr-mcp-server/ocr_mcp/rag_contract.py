@@ -81,8 +81,8 @@ class ChunkOptions(BaseModel):
         default=True,
         description=(
             "Keep data tables whole unless splitting was explicitly requested; a "
-            "table of contents over the budget is still divided between rows, each "
-            "entry with its page (e.g. true)"
+            "table of contents over budget may be divided between row groups "
+            "when every group fits, keeping each entry with its page (e.g. true)"
         ),
     )
     preserve_code_blocks: bool = Field(

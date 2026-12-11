@@ -72,7 +72,9 @@ Section 08):
 | `OCR_AUTOTUNE_PROFILE` | `/app/model_cache/autotune/hardware-profile.json` in Compose | Internal persistent profile location, fixed by Compose; empty when running standalone |
 
 Manual `OCR_VL_LANES` and `OCR_LAYOUT_THREADS` overrides are held fixed during
-calibration. The measurement uses effective API DPI, PDF limits and timeouts.
+calibration. The measurement uses effective API DPI, PDF limits, timeouts and
+`/parse` settings for table rereads (`OCR_TABLE_REREAD`) and per-input layout
+rectification (`OCR_LAYOUT_RECTIFY`). Both settings enter the profile fingerprint.
 `OCR_PAGE_PARALLELISM` accepts only 1 because the predictor is serial.
 Without manual overrides, full mode explores lanes 2/4/8/16 with default and
 half-CPU layout threads when more than one CPU is available. The already

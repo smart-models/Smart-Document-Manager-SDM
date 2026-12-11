@@ -1031,7 +1031,7 @@
       <article>
         <span class="eyebrow">Hardware calibration</span>
         <h3>Autotuning fingerprints</h3>
-        <p>Autotuning fingerprints include the runtime and model context. A vLLM version or hardware change invalidates the cached profile and triggers recalibration. Empty concurrency overrides preserve automatic selection. <code>OCR_AUTOTUNE</code> is <code>quick</code> by default; <code>full</code> runs the complete corpus, <code>off</code> skips calibration and keeps built-in defaults, and <code>OCR_AUTOTUNE_FORCE=true</code> discards the cached profile.</p>
+        <p>Autotuning fingerprints include the runtime and model context. A change in the vLLM version, hardware, <code>OCR_TABLE_REREAD</code> or <code>OCR_LAYOUT_RECTIFY</code> invalidates the cached profile and triggers recalibration when autotuning is enabled. Empty concurrency overrides preserve automatic selection. <code>OCR_AUTOTUNE</code> is <code>quick</code> by default; <code>full</code> runs the complete corpus, <code>off</code> skips calibration and keeps built-in defaults, and <code>OCR_AUTOTUNE_FORCE=true</code> discards the cached profile.</p>
       </article>
       <article>
         <span class="eyebrow">Deployment model</span>

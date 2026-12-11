@@ -203,14 +203,15 @@ is nonnegative and below the budget. Margins may instead use `text`. Table
 headers may use `first_row` (an explicit user assumption) or `none`. `source_id`
 and BCP-47 `lang` are metadata, never recognition settings.
 
-With `preserve_tables=true` a data table over the budget is a 422 conflict. A
-table of contents read as a table (explicit page references such as `Pag. 10`,
-`p. 3`, `page 7`) is divided between rows instead, each entry with its page, and
-its chunks carry the `table_index_rows` diagnostic. A figure in a table cell
+With `preserve_tables=true`, an oversized data table returns 422 in strict
+mode and becomes a single overflow chunk with `strictly=false`. A recognized
+table of contents (explicit references such as `Pag. 10`, `p. 3` or `page 7`)
+can split between row groups if each group fits. Each entry stays with its
+page and the chunks carry `table_index_rows`. If one group exceeds the budget,
+the whole index follows the protected-table policy. A figure in a table cell
 keeps its original `<img>` tag and file reference when the cell fits. When
 cell splitting is enabled and a cell exceeds the budget, the chunker tries
-the figure's meaningful alternative text
-before splitting the value. In that representation the source span points to
+the figure's meaningful alternative text before splitting the value. In that representation the source span points to
 the original tag, where the file reference can be recovered.
 
 Truncation and partial input:

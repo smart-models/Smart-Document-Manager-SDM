@@ -162,8 +162,11 @@ parse's `layout_low_confidence` and `table_suspect` warnings (at most the first
 parse to read them from, since `/parse/chunks` returns no parse warnings: with
 storage enabled they are in the archive manifest, otherwise parse first with
 `ocr_parse_document` and chunk that result.
-Sections, exact PaddleOCR counts, table/code protections and strict overflow
-follow the API. On strict conflict, choose a larger budget, allowed splitting,
+With the default protections, data tables and code blocks stay whole. An
+oversized table of contents can split between row groups if each group fits.
+Otherwise the whole index follows the protected-table budget policy. With
+`preserve_tables=false`, an oversized cell can use a figure's meaningful `alt`
+text. Its source span points to the original image tag in the parse JSON. On strict conflict, choose a larger budget, allowed splitting,
 or explicitly permissive overflow; the tool never changes options by itself.
 MCP byte limits direct the caller to REST, not a fictional result file.
 

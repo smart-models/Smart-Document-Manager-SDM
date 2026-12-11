@@ -603,6 +603,6 @@ async def test_cer_scoring_is_outside_timed_ocr(monkeypatch):
 
 def test_small_card_keeps_kv_cache_lean_for_gpu_layout():
     # 8 GB card, plenty free: 2.0 weights + 1.5 overhead + 0.5 KV = 4.0 GB, so
-    # the PP-DocLayoutV3 layout model sharing the card keeps its headroom.
+    # the PP-DocLayoutV4 layout model sharing the card keeps its headroom.
     gpu = GpuInfo("rtx-4060", "id", 7, (8, 9), 7.5, 8.0)
     assert dynamic_gpu_mem_util(gpu) == 0.5

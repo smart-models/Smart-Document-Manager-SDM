@@ -75,11 +75,13 @@ two lists and tell the user which pages they name.
 
 `bbox` is the rectangle `[x1, y1, x2, y2]` and `polygon` the region outline, both in the
 pixels of the page the layout model received (`width`/`height`). PaddleOCR-VL 1.8 gives
-four corners: on a skewed or photographed page the polygon is the region and the
-rectangle around it also covers parts of neighbouring regions. 1.6 archives have no
-polygon or a contour.
+four corners. Use that polygon for the region outline on a skewed page. Paddle's
+own `bbox` can differ from the polygon's extent and include neighbouring content.
+Older 1.6 archives may omit the polygon or contain a contour.
 
-Page `geometry` (1.8 results; absent before) reports page straightening:
+Page `geometry` in 1.8 results records the request and available model estimates.
+These fields do not certify which transformation was applied to an individual block.
+Older archives and pages with missing layout metadata may omit this information:
 
 - `rectify_requested`: whether the server asked the layout model to straighten the page
   (the server setting decides; `auto` asks for image uploads only);

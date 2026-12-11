@@ -198,7 +198,9 @@ Inside the API, `/parse`, `/ocr` and `/parse/chunks` answer `503` with
 `/health` reports `mode=archive_only`, `vllm=disabled` and `ocr_enabled=false`,
 `healthy` once the archive bucket probe has succeeded, and `/chunk`,
 `/office/pdf`, `/storage/*`, `/stats` and `/metrics` keep working
-([API reference](../ocrserver/README.md#behaviour-contracts)).
+([API reference](../ocrserver/README.md#behaviour-contracts)). Chunking needs
+an available tokenizer. After a 1.6 to 1.8 upgrade, the pinned 1.6 tokenizer
+can serve archive-only mode if its bytes match the known 1.8 SHA-256.
 
 ## Recipes
 

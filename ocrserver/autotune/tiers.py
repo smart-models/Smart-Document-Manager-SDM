@@ -64,7 +64,7 @@ def _kv_target_gb(vram_gb: int) -> float:
         return 5.0
     if vram_gb >= 16:
         return 2.5
-    # Every card under 16 GB shares VRAM with the PP-DocLayoutV3 layout model
+    # Every card under 16 GB shares VRAM with the PP-DocLayoutV4 layout model
     # in ocr-api (deliberately including 12 GB cards); OCR-sized requests use
     # ~2% of a 1 GB KV cache.
     return 0.5
