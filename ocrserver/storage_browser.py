@@ -61,7 +61,9 @@ _GONE = object()
 TEXT_PREVIEW_BYTES = 1024 * 1024
 PNG_PREVIEW_BYTES = 10 * 1024 * 1024
 _NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._/-]*")
-_INPUT = re.compile(r"input\.[a-z0-9]+")
+# The archived original (artifacts.py names it input.<detected extension>). An
+# upload without a name gives its Markdown the same stem: input.md is not it.
+_INPUT = re.compile(r"input\.(?!md$)[a-z0-9]+")
 _DOWNLOAD_RELEASES = "ocr.storage_download_releases"
 
 
