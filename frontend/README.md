@@ -124,9 +124,12 @@ Run all commands from `frontend/`:
   its browser enabled; `storage-live` also needs `OCR_STORAGE_SAVE_INPUT=true`
   (it downloads the archived original), and `rag-repair-live` the fixture that
   `python scripts/prepare_rag_live_fixture.py build` makes from three pinned
-  public PDFs in `benchmarks/results/rag-live/` (`clean` removes its archives
-  afterwards). The suite creates and
-  deletes its own archives.
+  public PDFs in `benchmarks/results/rag-live/`. The console tests select each
+  fixture by its archived job ID. After the run, use
+  `python scripts/prepare_rag_live_fixture.py clean` to delete those archives.
+  Local responses and screenshots remain in the fixture directory. Run one
+  fixture command at a time. If cleanup stops on a storage error, correct the
+  error and run `clean` again using the saved manifest.
 - Every E2E acceptance case has an `SDM-<SER>-NNN` ID in
   `tests/testbook/test-book-e2e.md` and a disposition in
   `coverage-contract.json` (`owners` or a reasoned `exclusion`);

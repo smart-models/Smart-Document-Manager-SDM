@@ -19,10 +19,12 @@ confirmed by its job id. The bearer token is read from the environment or
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
 import sys
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -93,7 +95,8 @@ def document(name: str) -> Path:
 
 def write_corpus(records: list[dict]) -> None:
     """Record every archive this script created, for the suite and ``clean``."""
-    CORPUS.write_text(
+    temporary = CORPUS.with_suffix(".tmp")
+    temporary.write_text(
         json.dumps(
             {
                 "built_at": datetime.now(timezone.utc).isoformat(),
@@ -105,6 +108,7 @@ def write_corpus(records: list[dict]) -> None:
         + "\n",
         encoding="utf-8",
     )
+    temporary.replace(CORPUS)
 
 
 def parse(api: httpx.Client, name: str, records: list[dict]) -> None:
@@ -177,10 +181,42 @@ def clean(api: httpx.Client) -> None:
             params={"prefix": record["prefix"]},
             json={"confirm": record["job_id"]},
         )
-        if response.status_code not in (200, 404):
-            response.raise_for_status()
+        if response.status_code == 404:
+            try:
+                body = response.json()
+            except ValueError:
+                body = None
+            if body == {"detail": {"code": "storage_not_found"}}:
+                print(f"{record['document']}: archive already absent")
+                continue
+        response.raise_for_status()
         print(f"{record['document']}: archive removed ({response.status_code})")
     CORPUS.unlink()
+
+
+@contextmanager
+def fixture_lock():
+    """Keep simultaneous build and clean commands out of the same manifest."""
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    # Keep the file in place: the OS releases its lock when the handle closes,
+    # including after a crash. Unlinking it would let two processes lock
+    # different files under the same name.
+    with (OUTPUT / ".fixture.lock").open("a+b") as lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            raise SystemExit("A fixture command is already running") from exc
+        yield
 
 
 def main() -> int:
@@ -188,7 +224,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=("build", "clean"))
     args = parser.parse_args()
-    with client() as api:
+    with fixture_lock(), client() as api:
         (build if args.command == "build" else clean)(api)
     return 0
 

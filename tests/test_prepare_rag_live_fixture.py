@@ -1,8 +1,10 @@
 """Verify that the live console fixture can coexist with frozen RAG results."""
 
 import json
+import sys
 
 import httpx
+import pytest
 
 from scripts import prepare_rag_live_fixture as fixture
 
@@ -59,3 +61,46 @@ def test_build_and_clean_alongside_a_frozen_corpus(tmp_path, monkeypatch):
     assert deleted == [("sample/", {"confirm": "sample-job"})]
     assert not fixture.CORPUS.exists()
     assert frozen.read_bytes() == original
+
+
+def test_wrong_endpoint_cannot_confirm_cleanup(tmp_path, monkeypatch):
+    corpus = tmp_path / "corpus.json"
+    monkeypatch.setattr(fixture, "CORPUS", corpus)
+    fixture.write_corpus([{"document": "d", "prefix": "p/", "job_id": "j"}])
+    with (
+        httpx.Client(
+            base_url="http://test",
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(404, text="Not found")
+            ),
+        ) as api,
+        pytest.raises(httpx.HTTPStatusError),
+    ):
+        fixture.clean(api)
+    assert corpus.exists()
+    with httpx.Client(
+        base_url="http://test",
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                404, json={"detail": {"code": "storage_not_found"}}
+            )
+        ),
+    ) as api:
+        fixture.clean(api)
+    assert not corpus.exists()
+
+
+def test_overlapping_fixture_commands_do_not_start_a_second_job(tmp_path, monkeypatch):
+    monkeypatch.setattr(fixture, "OUTPUT", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["fixture", "build"])
+    calls = []
+
+    def build(api):
+        calls.append("build")
+        if len(calls) == 1:
+            with pytest.raises(SystemExit, match="already running"):
+                fixture.main()
+
+    monkeypatch.setattr(fixture, "build", build)
+    assert fixture.main() == fixture.main() == 0
+    assert calls == ["build", "build"]
