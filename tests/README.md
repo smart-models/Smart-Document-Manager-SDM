@@ -53,6 +53,11 @@ field-guide link/contract suite (which lives in [`../guide/tests/`](../guide/REA
 
 ## Interface reference
 
+Set `OCR_TEST_TOKENIZER_CACHE` to a local Hugging Face cache root containing
+the pinned Paddle tokenizer to run the real-tokenizer cases. They compare the
+current 1.8 worker output to the canonical example. The separate 1.6 archive
+fixture exercises backward compatibility.
+
 Run pytest from the repository root (configuration in [`../pyproject.toml`](../pyproject.toml)
 sets `asyncio_mode = "auto"` and `pythonpath = [".", "ocr-mcp-server"]`):
 

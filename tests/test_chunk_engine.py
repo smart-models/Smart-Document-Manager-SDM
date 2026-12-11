@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from ocrserver.autotune.tiers import DEFAULT_MODEL_REPO, DEFAULT_MODEL_REVISION
 from ocrserver.chunking.engine import chunk_document
 from ocrserver.chunking.errors import ChunkError
 from ocrserver.schemas import ChunkOptions
@@ -41,8 +42,8 @@ class WordTokenizer:
     """Small external tokenizer double; punctuation remains part of a word."""
 
     identity = {
-        "repo": "PaddlePaddle/PaddleOCR-VL-1.6",
-        "revision": "c5630abae1d940eafe0697512a0325494b02ab42",
+        "repo": DEFAULT_MODEL_REPO,
+        "revision": DEFAULT_MODEL_REVISION,
         "sha256": "c8a215a59183d0d0781adc33bacd3ce6162716f7fd568fb30234a74d69803a7d",
         "library_version": "0.23.2",
     }
