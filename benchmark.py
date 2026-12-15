@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import copy
+import csv
 import hashlib
 import io
 import json
@@ -29,9 +30,17 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import httpx
 from PIL import Image
+
+from ocrserver.engine_metrics import (
+    VLLM_METRICS,
+    parse_vllm_metrics,
+    selection_digest,
+    valid_counters,
+)
 
 DEFAULT_DATASET_ROOT = Path("benchmarks/datasets/omnidocbench")
 DEFAULT_SPLIT_MANIFEST = Path("benchmarks/manifests/omnidocbench_split.json")
@@ -47,18 +56,6 @@ REAL5_CONDITIONS = {
 }
 DEFAULT_TUNING_SIZE = 160
 SCHEMA_VERSION = 1
-VLLM_METRICS = {
-    "vllm:num_preemptions_total",
-    "vllm:prompt_tokens_total",
-    "vllm:generation_tokens_total",
-    "vllm:request_success_total",
-    "vllm:time_to_first_token_seconds_count",
-    "vllm:time_to_first_token_seconds_sum",
-    "vllm:e2e_request_latency_seconds_count",
-    "vllm:e2e_request_latency_seconds_sum",
-    "vllm:request_queue_time_seconds_sum",
-    "vllm:request_inference_time_seconds_sum",
-}
 
 
 @dataclass(frozen=True)
@@ -414,13 +411,48 @@ def _nvidia_snapshot() -> dict[str, Any]:
         return {"available": False}
 
 
+def _gpu_selection(snapshot, devices):
+    available = {}
+    for row in csv.reader(snapshot.get("csv", "").splitlines(), skipinitialspace=True):
+        if len(row) >= 3:
+            available[row[0]] = row[2]
+    if not devices:
+        return [available["0"]] if "0" in available else []
+    indices = devices.split(",")
+    if len(set(indices)) != len(indices) or any(i not in available for i in indices):
+        raise ValueError("Invalid, duplicate or unavailable GPU index")
+    return [available[i] for i in indices]
+
+
+def selected_gpu_samples(
+    rows: list[str], uuids: set[str]
+) -> dict[str, tuple[float, float]]:
+    """Select telemetry by stable UUID, independent of host enumeration order."""
+    samples = {}
+    for row in rows:
+        if row.count(",") != 3:
+            continue
+        _, uuid, mem, busy = (part.strip() for part in row.split(","))
+        if uuid in uuids:
+            try:
+                point = float(mem), float(busy)
+            except ValueError:
+                continue
+            if math.isfinite(point[0]) and point[0] >= 0 and 0 <= point[1] <= 100:
+                samples[uuid] = point
+    return samples
+
+
 class GpuMonitor:
     """Sample NVIDIA utilization in a daemon thread for benchmark summaries."""
 
     def __init__(self, interval: float = 0.5) -> None:
         """Configure the sampling interval without starting the polling thread."""
         self.interval = interval
-        self.samples: list[dict[str, float]] = []
+        self.uuids: list[str] = []
+        self.samples: dict[str, list[tuple[float, float]]] = defaultdict(list)
+        self._polls = 0
+        self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -429,92 +461,125 @@ class GpuMonitor:
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
-    def stop(self) -> dict[str, float]:
+    def freeze(self) -> None:
+        """Close the timed sample window without waiting on nvidia-smi."""
+        with self._lock:
+            self._stop.set()
+
+    def stop(self) -> dict[str, Any]:
         """Stop polling within a bounded wait and summarize available samples."""
-        self._stop.set()
+        self.freeze()
         if self._thread:
             # nvidia-smi has a five-second timeout; leave time for its cleanup.
             self._thread.join(timeout=6.0)
-        if not self.samples:
-            return {"samples": 0, "peak_memory_mib": 0.0, "mean_utilization_pct": 0.0}
-        return {
-            "samples": len(self.samples),
-            "peak_memory_mib": max(s["memory_mib"] for s in self.samples),
-            "mean_utilization_pct": statistics.fmean(
-                s["utilization_pct"] for s in self.samples
-            ),
-        }
+        devices = {}
+        for uuid in self.uuids:
+            points = self.samples[uuid]
+            devices[uuid] = {
+                "samples": len(points),
+                "polls": self._polls,
+                "missing": self._polls - len(points),
+                "peak_memory_mib": max((m for m, _ in points), default=None),
+                "mean_utilization_pct": statistics.fmean(u for _, u in points)
+                if points
+                else None,
+                "series": points,
+            }
+        result = {"devices": devices}
+        if len(devices) == 1:
+            result.update(
+                {k: v for k, v in next(iter(devices.values())).items() if k != "series"}
+            )
+        return result
 
     def _run(self) -> None:
         command = [
             "nvidia-smi",
-            "--query-gpu=memory.used,utilization.gpu",
+            "--query-gpu=index,uuid,memory.used,utilization.gpu",
             "--format=csv,noheader,nounits",
         ]
         while not self._stop.is_set():
             try:
                 value = subprocess.run(
                     command, capture_output=True, text=True, timeout=5, check=True
-                ).stdout.splitlines()[0]
-                memory, utilization = (float(part.strip()) for part in value.split(","))
-                self.samples.append(
-                    {"memory_mib": memory, "utilization_pct": utilization}
-                )
+                ).stdout.splitlines()
+                selected = selected_gpu_samples(value, set(self.uuids))
             except (OSError, subprocess.SubprocessError, ValueError, IndexError):
-                pass
+                selected = {}
+            with self._lock:
+                # Discard a poll that crossed the boundary, even if valid.
+                if self._stop.is_set():
+                    break
+                self._polls += 1
+                for uuid, point in selected.items():
+                    self.samples[uuid].append(point)
             self._stop.wait(self.interval)
-
-
-def parse_vllm_metrics(text: str) -> dict[str, float]:
-    """Aggregate selected Prometheus samples across labels."""
-    values: dict[str, float] = {}
-    for line in text.splitlines():
-        if not line or line.startswith("#") or " " not in line:
-            continue
-        sample, raw_value = line.rsplit(None, 1)
-        name = sample.split("{", 1)[0]
-        if name not in VLLM_METRICS:
-            continue
-        try:
-            values[name] = values.get(name, 0.0) + float(raw_value)
-        except ValueError:
-            continue
-    return values
 
 
 async def _fetch_vllm_snapshot(
     client: httpx.AsyncClient, metrics_url: str
 ) -> dict[str, float]:
     try:
-        response = await client.get(metrics_url, timeout=10)
+        request = client.build_request("GET", metrics_url, timeout=10)
+        request.headers.pop("Authorization", None)
+        response = await client.send(request)
         response.raise_for_status()
         return parse_vllm_metrics(response.text)
     except httpx.HTTPError:
         return {}
 
 
+async def _fetch_group_snapshot(client, base_url, uuids):
+    """Match the coordinator's entire ordered selection before using any slot."""
+    missing = [{} for _ in uuids]
+    try:
+        response = await client.get(f"{base_url}/stats?gpu_engines=true", timeout=5)
+        response.raise_for_status()
+        data = response.json().get("gpu_engines")
+        if not isinstance(data, dict) or data.get("selection") != selection_digest(
+            uuids
+        ):
+            return missing
+        slots = data.get("slots")
+        if not isinstance(slots, list) or len(slots) != len(uuids):
+            return missing
+        return [valid_counters(item) for item in slots]
+    except (httpx.HTTPError, AttributeError, ValueError, RecursionError):
+        return missing
+
+
 def _counter_delta(
     before: dict[str, float], after: dict[str, float]
 ) -> dict[str, float]:
     return {
-        name: after[name] - before.get(name, 0.0)
-        for name in sorted(after)
-        if name in VLLM_METRICS
+        name: after[name] - before[name]
+        for name in sorted(VLLM_METRICS & before.keys() & after.keys())
+        if 0 <= before[name] <= after[name] and math.isfinite(after[name])
     }
 
 
 def _add_metric_sets(*sets: dict[str, float]) -> dict[str, float]:
-    names = {name for values in sets for name in values}
+    names = set.intersection(*(set(values) for values in sets)) if sets else set()
     return {
         name: sum(float(values.get(name, 0.0)) for values in sets) for name in names
     }
 
 
-def _combine_gpu_runs(*runs: dict[str, float]) -> dict[str, float]:
+def _combine_gpu_runs(*runs: dict[str, Any]) -> dict[str, Any]:
+    devices = {key for run in runs for key in run.get("devices", {})}
+    if devices:
+        combined = {
+            key: _combine_gpu_runs(*(r.get("devices", {}).get(key, {}) for r in runs))
+            for key in sorted(devices)
+        }
+        return {
+            "devices": combined,
+            **(next(iter(combined.values())) if len(combined) == 1 else {}),
+        }
     valid = [run for run in runs if int(run.get("samples", 0)) > 0]
     total_samples = sum(int(run["samples"]) for run in valid)
     if not total_samples:
-        return {"samples": 0, "peak_memory_mib": 0.0, "mean_utilization_pct": 0.0}
+        return {"samples": 0, "peak_memory_mib": None, "mean_utilization_pct": None}
     return {
         "samples": total_samples,
         "peak_memory_mib": max(float(run["peak_memory_mib"]) for run in valid),
@@ -595,7 +660,14 @@ async def _request_sample(
                     "api_processing_ms": payload.get("processing_time_ms")
                     if isinstance(payload, dict)
                     else None,
-                    "error": _payload_error(payload)
+                    "error": (
+                        _payload_error(payload)
+                        or (
+                            None
+                            if page_counts(payload, 1)[1]
+                            else "Unexpected page index"
+                        )
+                    )
                     if response.status_code == 200
                     else str(payload),
                 }
@@ -609,6 +681,26 @@ async def _request_sample(
                 }
             )
             return record, None
+
+
+def page_counts(payload: dict, expected: int) -> tuple[int, bool]:
+    """Count unique valid pages independently of whole-document success."""
+    pages = payload.get("pages") if isinstance(payload, dict) else None
+    if not isinstance(pages, list) or type(expected) is not int or expected < 1:
+        return 0, False
+    ids = [p.get("page") if isinstance(p, dict) else None for p in pages]
+    counts = Counter(i for i in ids if type(i) is int)
+    valid = sum(
+        1
+        for i, p in zip(ids, pages)
+        if type(i) is int
+        and 1 <= i <= expected
+        and counts[i] == 1
+        and not p.get("error")
+        and isinstance(p.get("markdown"), str)
+    )
+    complete = valid == expected and ids == list(range(1, expected + 1))
+    return valid, complete
 
 
 def _payload_error(payload: object) -> str | None:
@@ -685,7 +777,7 @@ def _atomic_write_text(path: Path, text: str) -> None:
 def _request_records(path: Path) -> dict[str, dict[str, Any]]:
     records = {}
     if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in path.read_bytes().splitlines():
             if not line.strip():
                 continue
             try:
@@ -738,6 +830,87 @@ def _persist_sample(run_dir: Path, record: dict, payload: object) -> None:
     record["completed"] = True
 
 
+def _timing_covered(run: dict, attempts: dict[str, int]) -> bool:
+    segments = run.get("segments")
+    if (
+        run.get("timing_version") != 2
+        or run.get("segment_open") is not False
+        or run.get("timing_complete") is not True
+        or not isinstance(segments, list)
+        or not segments
+    ):
+        return False
+    if not all(isinstance(s, dict) for s in segments):
+        return False
+    selected = run.get("selected")
+    if type(selected) is not int or selected < 1:
+        return False
+    if segments[0].get("pending_at_start") != selected:
+        return False
+    seen = set()
+    total = 0.0
+    for s in segments:
+        key, count = s.get("id"), s.get("pending_at_start")
+        wall = s.get("wall_seconds")
+        if (
+            s.get("legacy")
+            or s.get("verified") is not True
+            or not isinstance(key, str)
+            or not key
+            or key in seen
+            or type(count) is not int
+            or not 1 <= count <= selected
+            or attempts.get(key) != count
+            or type(wall) not in (int, float)
+            or not math.isfinite(wall)
+            or wall <= 0
+        ):
+            return False
+        seen.add(key)
+        total += wall
+    wall = run.get("wall_seconds")
+    return (
+        seen == set(attempts)
+        and type(wall) in (int, float)
+        and math.isfinite(wall)
+        and math.isclose(total, wall, rel_tol=1e-9)
+    )
+
+
+def _journal_covered(run: dict, path: Path) -> bool:
+    if not path.exists() or run.get("timing_version") != 2:
+        return False
+    attempts = defaultdict(set)
+    try:
+        with path.open(encoding="utf-8") as journal:
+            for line in journal:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                segment, image = row["segment_id"], row["image"]
+                if (
+                    not isinstance(image, str)
+                    or not image
+                    or image in attempts[segment]
+                ):
+                    return False
+                attempts[segment].add(image)
+        if not _timing_covered(run, {k: len(v) for k, v in attempts.items()}):
+            return False
+        selected = attempts[run["segments"][0]["id"]]
+        if "selected_images" in run and set(run["selected_images"]) != selected:
+            return False
+        for s in run["segments"]:
+            if (
+                not isinstance(s["images"], list)
+                or not attempts[s["id"]] == set(s["images"]) <= selected
+            ):
+                return False
+        return True
+    except (ValueError, TypeError, KeyError, OverflowError):
+        return False
+
+
 async def run_benchmark(args: argparse.Namespace) -> int:
     """Run or resume verified dataset requests and persist benchmark evidence.
 
@@ -760,6 +933,23 @@ async def run_benchmark(args: argparse.Namespace) -> int:
         samples = samples[: args.limit]
 
     run_dir = Path(args.output_dir)
+    if not args.resume and run_dir.exists() and any(run_dir.iterdir()):
+        raise ValueError("Use an empty output directory with --no-resume")
+    trial = None
+    if getattr(args, "campaign", None) is not None:
+        from scripts import gpu_trial
+
+        if not args.variant or args.gpu_devices not in (None, str(args.device)):
+            raise ValueError("Expected trial variant and matching GPU device")
+        args.gpu_devices = str(args.device)
+        args.url, args.token, trial = gpu_trial.trial_target(args)
+        args.vllm_metrics_url = f"http://127.0.0.1:{trial['model_port']}/metrics"
+    elif getattr(args, "variant", None):
+        raise ValueError("Trial variant requires a campaign")
+    snapshot = _nvidia_snapshot()
+    uuids = _gpu_selection(snapshot, getattr(args, "gpu_devices", None))
+    if trial and uuids != [trial["uuid"]]:
+        raise ValueError("Trial device changed")
     predictions_dir = run_dir / "predictions"
     responses_dir = run_dir / "responses"
     predictions_dir.mkdir(parents=True, exist_ok=True)
@@ -787,6 +977,12 @@ async def run_benchmark(args: argparse.Namespace) -> int:
             "source_dpi": args.source_dpi if args.input_format == "pdf" else None,
             "annotation_sha256": split_manifest["annotation_sha256"],
         }
+        if trial or previous_run.get("run_identity"):
+            comparable["run_identity"] = trial["run_identity"] if trial else None
+        if "gpu_uuids" in previous_run:
+            comparable["gpu_uuids"] = uuids
+        if "selected_images" in previous_run:
+            comparable["selected_images"] = [s.image_name for s in samples]
         mismatched = {
             key: (previous_run.get(key), value)
             for key, value in comparable.items()
@@ -795,9 +991,18 @@ async def run_benchmark(args: argparse.Namespace) -> int:
         if mismatched:
             raise ValueError(f"resume settings differ from prior run: {mismatched}")
 
+    if not pending and previous_run:
+        print(json.dumps(summarize_run(run_dir), indent=2))
+        return 0
+    timing_ok = (
+        _journal_covered(previous_run, metrics_path)
+        if previous_run
+        else not metrics_path.exists()
+    )
+    segment_id = uuid4().hex
     headers = {"Authorization": f"Bearer {args.token}"} if args.token else {}
     base_url = args.url.rstrip("/")
-    async with httpx.AsyncClient(headers=headers) as client:
+    async with httpx.AsyncClient(headers=headers, trust_env=not trial) as client:
         health = (await client.get(f"{base_url}/health", timeout=30)).json()
         if health.get("status") != "healthy":
             raise RuntimeError(f"OCR API is not healthy: {health}")
@@ -814,7 +1019,14 @@ async def run_benchmark(args: argparse.Namespace) -> int:
                 args.dpi,
                 args.source_dpi,
             )
-        vllm_before = await _fetch_vllm_snapshot(client, args.vllm_metrics_url)
+
+        async def counters():
+            if len(uuids) > 1:
+                return await _fetch_group_snapshot(client, base_url, uuids)
+            return [await _fetch_vllm_snapshot(client, args.vllm_metrics_url)]
+
+        before = await counters()
+        vllm_before = _add_metric_sets(*before)
 
         manifest = {
             "schema_version": SCHEMA_VERSION,
@@ -836,7 +1048,14 @@ async def run_benchmark(args: argparse.Namespace) -> int:
                 "platform": platform.platform(),
                 "python": platform.python_version(),
             },
-            "gpu": _nvidia_snapshot(),
+            "gpu": snapshot,
+            "gpu_uuids": uuids,
+            "run_identity": trial["run_identity"] if trial else None,
+            "selected_images": [s.image_name for s in samples],
+            "timing_version": 2,
+            "timing_complete": timing_ok,
+            "segment_open": True,
+            "open_id": segment_id,
             "vllm_metrics_before": vllm_before,
             "segments": list(previous_run.get("segments", [])),
         }
@@ -852,6 +1071,7 @@ async def run_benchmark(args: argparse.Namespace) -> int:
         _atomic_write_text(run_path, json.dumps(manifest, indent=2))
 
         monitor = GpuMonitor(args.gpu_sample_interval)
+        monitor.uuids = uuids
         wall_start = time.perf_counter()
         semaphore = asyncio.Semaphore(args.concurrency)
         tasks = []
@@ -877,6 +1097,7 @@ async def run_benchmark(args: argparse.Namespace) -> int:
                 metrics.write("\n")
                 for task in asyncio.as_completed(tasks):
                     record, payload = await task
+                    record["segment_id"] = segment_id
                     _persist_sample(run_dir, record, payload)
                     metrics.write(json.dumps(record, ensure_ascii=False) + "\n")
                     metrics.flush()
@@ -884,7 +1105,10 @@ async def run_benchmark(args: argparse.Namespace) -> int:
                         f"[{record['status']}] {record['image']} "
                         f"{record['elapsed_seconds']:.2f}s"
                     )
-            vllm_after = await _fetch_vllm_snapshot(client, args.vllm_metrics_url)
+            monitor.freeze()
+            elapsed = time.perf_counter() - wall_start
+            after = await counters()
+            vllm_after = _add_metric_sets(*after)
         finally:
             for task in tasks:
                 if not task.done():
@@ -893,15 +1117,26 @@ async def run_benchmark(args: argparse.Namespace) -> int:
                 await asyncio.gather(*tasks, return_exceptions=True)
             finally:
                 segment_gpu = await asyncio.to_thread(monitor.stop)
-        wall_seconds = time.perf_counter() - wall_start
-        segment_delta = _counter_delta(vllm_before, vllm_after)
+        if (
+            trial
+            and gpu_trial.trial_target(args)[2]["run_identity"] != trial["run_identity"]
+        ):
+            raise ValueError("Trial changed during measurement")
+        wall_seconds = elapsed
+        deltas = [_counter_delta(a, b) for a, b in zip(before, after, strict=True)]
+        # A reset on one GPU must not disappear behind growth on another.
+        segment_delta = _add_metric_sets(*deltas)
         manifest["segments"].append(
             {
                 "finished_at": datetime.now(UTC).isoformat(),
                 "pending_at_start": len(pending),
+                "id": segment_id,
+                "verified": True,
+                "images": [s.image_name for s in pending],
                 "wall_seconds": wall_seconds,
                 "gpu_run": segment_gpu,
                 "vllm_metrics_delta": segment_delta,
+                "engine_deltas": dict(zip(uuids, deltas, strict=True)) if uuids else {},
             }
         )
         total_wall = sum(float(item["wall_seconds"]) for item in manifest["segments"])
@@ -915,11 +1150,15 @@ async def run_benchmark(args: argparse.Namespace) -> int:
             {
                 "finished_at": datetime.now(UTC).isoformat(),
                 "wall_seconds": total_wall,
+                "segment_open": False,
                 "gpu_run": total_gpu,
                 "vllm_metrics_after": vllm_after,
                 "vllm_metrics_delta": total_vllm,
             }
         )
+        manifest.pop("open_id")
+        manifest["timing_complete"] = _journal_covered(manifest, metrics_path)
+        manifest["segments"][-1]["verified"] = manifest["timing_complete"]
         _atomic_write_text(run_path, json.dumps(manifest, indent=2))
 
     print(json.dumps(summarize_run(run_dir), indent=2))
@@ -934,6 +1173,44 @@ def _percentile(values: list[float], percentile: float) -> float:
     return ordered[index]
 
 
+def _gpu_samples_complete(run: dict, timing_complete: bool) -> bool:
+    """Require one valid point per selected GPU for every in-window poll."""
+    segments, uuids = run.get("segments"), run.get("gpu_uuids")
+    if not timing_complete or not segments or not uuids:
+        return False
+    for segment in segments:
+        devices = segment.get("gpu_run", {}).get("devices", {})
+        expected = None
+        for uuid in uuids:
+            stats = devices.get(uuid, {})
+            polls, series = stats.get("polls"), stats.get("series")
+            if (
+                type(polls) is not int
+                or polls < 1
+                or (expected is not None and polls != expected)
+                or type(stats.get("missing")) is not int
+                or stats["missing"] != 0
+                or type(stats.get("samples")) is not int
+                or stats["samples"] != polls
+                or not isinstance(series, list)
+                or len(series) != polls
+                or not all(_valid_gpu_point(point) for point in series)
+            ):
+                return False
+            expected = polls
+    return True
+
+
+def _valid_gpu_point(point) -> bool:
+    return (
+        isinstance(point, (list, tuple))
+        and len(point) == 2
+        and all(type(value) in (float, int) for value in point)
+        and 0 <= point[0] < math.inf
+        and 0 <= point[1] <= 100
+    )
+
+
 def summarize_run(run_dir: Path) -> dict[str, Any]:
     """Write and return summary metrics from verified completed request records."""
     records = _request_records(run_dir / "requests.jsonl")
@@ -942,13 +1219,18 @@ def summarize_run(run_dir: Path) -> dict[str, Any]:
         record for record in records.values() if _sample_completed(run_dir, record)
     ]
     latencies = [float(record["elapsed_seconds"]) for record in successful]
-    wall_seconds = float(run.get("wall_seconds") or sum(latencies))
+    timing_complete = _journal_covered(run, run_dir / "requests.jsonl")
+    wall_seconds = run.get("wall_seconds") if timing_complete else None
     vllm_delta = run.get("vllm_metrics_delta", {})
     request_count = float(vllm_delta.get("vllm:request_success_total", 0.0))
     ttft_count = float(vllm_delta.get("vllm:time_to_first_token_seconds_count", 0.0))
     e2e_count = float(vllm_delta.get("vllm:e2e_request_latency_seconds_count", 0.0))
     summary = {
         "selected": run.get("selected", 0),
+        "timing_complete": timing_complete,
+        "counters_partial": not timing_complete
+        or not VLLM_METRICS.issubset(vllm_delta),
+        "gpu_samples_complete": _gpu_samples_complete(run, timing_complete),
         "recorded": len(records),
         "successful": len(successful),
         "failed": len(records) - len(successful),
@@ -956,7 +1238,7 @@ def summarize_run(run_dir: Path) -> dict[str, Any]:
         "wall_seconds": wall_seconds,
         "pages_per_minute": len(successful) * 60 / wall_seconds
         if wall_seconds
-        else 0.0,
+        else None,
         "latency_seconds": {
             "mean": statistics.fmean(latencies) if latencies else 0.0,
             "p50": _percentile(latencies, 0.50),
@@ -972,20 +1254,20 @@ def summarize_run(run_dir: Path) -> dict[str, Any]:
             "generation_tokens_per_second": (
                 float(vllm_delta.get("vllm:generation_tokens_total", 0.0))
                 / wall_seconds
-                if wall_seconds
-                else 0.0
+                if wall_seconds and "vllm:generation_tokens_total" in vllm_delta
+                else None
             ),
             "mean_ttft_seconds": (
                 float(vllm_delta.get("vllm:time_to_first_token_seconds_sum", 0.0))
                 / ttft_count
-                if ttft_count
-                else 0.0
+                if ttft_count and "vllm:time_to_first_token_seconds_sum" in vllm_delta
+                else None
             ),
             "mean_e2e_seconds": (
                 float(vllm_delta.get("vllm:e2e_request_latency_seconds_sum", 0.0))
                 / e2e_count
-                if e2e_count
-                else 0.0
+                if e2e_count and "vllm:e2e_request_latency_seconds_sum" in vllm_delta
+                else None
             ),
             "preemptions": vllm_delta.get("vllm:num_preemptions_total", 0.0),
         },
@@ -1113,6 +1395,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--split-manifest", default=str(DEFAULT_SPLIT_MANIFEST))
     run.add_argument("--split", choices=("tuning", "holdout", "full"), default="tuning")
     run.add_argument("--output-dir", required=True)
+    run.add_argument("--campaign", type=Path)
+    run.add_argument("--variant")
+    run.add_argument("--device", type=int, default=0)
+    run.add_argument("--env-file", type=Path, default=Path(".env"))
     run.add_argument("--url", default="http://127.0.0.1:8020")
     run.add_argument("--token", default=os.environ.get("UPSTREAM_CLIENT_TOKEN", ""))
     run.add_argument("--concurrency", type=int, default=1)
@@ -1127,6 +1413,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=200,
         help="Physical DPI assigned when wrapping benchmark images as PDFs.",
+    )
+    run.add_argument(
+        "--gpu-devices",
+        default=os.getenv("OCR_GPU_DEVICES") or os.getenv("OCR_GPU_DEVICE"),
+        help="Indices in launcher order. Groups use only coordinator metrics.",
     )
     run.add_argument("--gpu-sample-interval", type=float, default=0.5)
     run.add_argument(

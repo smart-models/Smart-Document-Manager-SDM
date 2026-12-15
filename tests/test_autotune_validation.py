@@ -606,3 +606,175 @@ def test_small_card_keeps_kv_cache_lean_for_gpu_layout():
     # the PP-DocLayoutV4 layout model sharing the card keeps its headroom.
     gpu = GpuInfo("rtx-4060", "id", 7, (8, 9), 7.5, 8.0)
     assert dynamic_gpu_mem_util(gpu) == 0.5
+
+
+def test_search_ceiling():
+    from ocrserver.autotune.tiers import search_ceiling
+
+    mib = 1 << 20
+    for total, free, engine, expected in (
+        (6144, 6144, 16, 0),
+        (8188, 7680, 16, 16),
+        (12288, 12288, 16, 16),
+        (16380, 16380, 16, 16),
+        (16384, 16384, 32, 32),
+        (24564, 24564, 32, 32),
+        (24576, 24576, 64, 64),
+        (24576, 10240, 64, 32),
+        (49152, 8192, 64, 16),
+        (81920, 81920, 64, 64),
+        (98304, 98304, 8, 8),
+        (24576, 2200, 64, 0),
+    ):
+        assert search_ceiling(total * mib, free * mib, 3584 * mib, engine) == expected
+
+
+def test_joint_budget_reaches_final_command():
+    from ocrserver.autotune.tiers import (
+        GpuInfo,
+        build_vllm_command,
+        select_tier,
+        DEFAULT_MODEL_REPO,
+    )
+
+    mib = 1 << 20
+    for total, free, ceiling in [(49152, 8192, 16), (98304, 12288, 64)]:
+        gpu = GpuInfo(
+            "test",
+            "id",
+            total // 1024,
+            (8, 9),
+            free / 1024,
+            total / 1024,
+            total_bytes=total * mib,
+            free_bytes=free * mib,
+        )
+        env = {"OCR_LAYOUT_GPU_MEMORY_MB": "3584", "OCR_TUNING_OBJECTIVE": "throughput"}
+        tier = select_tier(gpu, env)
+        cmd = build_vllm_command(tier, DEFAULT_MODEL_REPO, 8080, env)
+        fraction = float(cmd[cmd.index("--gpu-memory-utilization") + 1])
+        assert int(cmd[cmd.index("--max-num-seqs") + 1]) == ceiling
+        assert fraction * total + 3584 <= free
+        assert fraction * total <= free * 0.92
+        assert fraction * total >= 3584
+
+
+@pytest.mark.parametrize("cc", [None, (7, 0), (7, 5), (8, 0), (8, 9), (12, 0)])
+def test_device_gate_before_manifest(monkeypatch, stage1_module, cc):
+    gpu = (
+        GpuInfo("test", "id", 8, cc, 7.5, 8, total_bytes=8 << 30, free_bytes=7680 << 20)
+        if cc
+        else None
+    )
+    monkeypatch.setattr(stage1_module, "detect_gpu", lambda: gpu)
+    published = []
+    monkeypatch.setattr(
+        stage1_module, "_write_runtime_manifest", lambda *a, **k: published.append(a)
+    )
+    if cc is None or cc < (7, 5):
+        with pytest.raises(RuntimeError):
+            stage1_module.select_and_build({}, write_manifest=True)
+        assert not published
+    else:
+        cmd = stage1_module.select_and_build({}, write_manifest=True)
+        assert published and cmd[cmd.index("--dtype") + 1] == (
+            "float16" if cc < (8, 0) else "bfloat16"
+        )
+
+
+def test_model_restart_cannot_silently_change_managed_capacity(
+    monkeypatch, tmp_path, stage1_module
+):
+    manifest = tmp_path / "hardware.json"
+    env = {
+        "OCR_VLLM_HARDWARE_FILE": str(manifest),
+        "SDM_RUNTIME_ID": "first",
+        "OCR_TUNING_OBJECTIVE": "throughput",
+    }
+    monkeypatch.setattr(stage1_module.os, "environ", env)
+    monkeypatch.setattr(stage1_module, "_driver_version", lambda: "fixture")
+    launches = []
+    monkeypatch.setattr(
+        stage1_module.os, "execvp", lambda exe, cmd: launches.append(cmd)
+    )
+    free = 12800
+    monkeypatch.setattr(
+        stage1_module,
+        "detect_gpu",
+        lambda: GpuInfo(
+            "card",
+            "GPU-device",
+            24,
+            (8, 9),
+            total_bytes=24 << 30,
+            free_bytes=free << 20,
+        ),
+    )
+    stage1_module.main()
+    stage1_module.main()
+    assert json.loads(manifest.read_bytes())["tier"]["max_num_seqs"] == 64
+    free = 11800
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="generation"):
+            stage1_module.main()
+        assert not manifest.exists()
+    assert len(launches) == 2
+    env["SDM_RUNTIME_ID"] = "next"
+    stage1_module.main()
+    assert json.loads(manifest.read_bytes())["tier"]["max_num_seqs"] == 32
+
+
+def test_budget_handles_narrow_margin_and_overrides():
+    gpu = GpuInfo(
+        "test", "id", 7, (8, 9), total_bytes=8188 << 20, free_bytes=7400 << 20
+    )
+    objective = {"OCR_TUNING_OBJECTIVE": "throughput"}
+    assert select_tier(gpu, {})["max_num_seqs"] == 16
+    assert select_tier(gpu, objective)["max_num_seqs"] == 1
+    for env in ({"OCR_VLLM_GPU_MEM_UTIL": "0.8"}, {"OCR_VLLM_MAX_NUM_SEQS": "8"}):
+        with pytest.raises(ValueError):
+            select_tier(gpu, {**objective, **env})
+
+
+def test_explicit_memory_reduces_automatic_capacity():
+    gpu = GpuInfo("test", "id", 24, (8, 9), total_bytes=24 << 30, free_bytes=20 << 30)
+    env = {"OCR_TUNING_OBJECTIVE": "throughput", "OCR_VLLM_GPU_MEM_UTIL": "0.15"}
+    assert select_tier(gpu, env)["max_num_seqs"] == 1
+    with pytest.raises(ValueError):
+        select_tier(gpu, dict(env, OCR_VLLM_MAX_NUM_SEQS="8"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reread,expected", [("kept", 0), ("rejected", 1), ("off", 1)])
+async def test_calibration_counts_only_unresolved_tables(monkeypatch, reread, expected):
+    async def monitor(_url, stop):
+        await stop.wait()
+        return {"peak_kv_cache_pct": 0.1, "preemption_total": 0, "samples": 1}
+
+    async def fetch(_url):
+        return {"kv_cache_pct": 0.1, "preemption_total": 0}
+
+    class Pipeline:
+        async def parse_page(self, *_args):
+            return {
+                "markdown": (
+                    "<table><tr><td>Year&#x27;s total</td>"
+                    "<td>10</td><td></td><td>☐</td></tr></table>"
+                ),
+                "quality": {"suspects": [{"reread": reread}]},
+            }
+
+    monkeypatch.setattr(autotune_entrypoint, "_monitor_vllm_metrics", monitor)
+    monkeypatch.setattr(autotune_entrypoint, "_fetch_vllm_metrics", fetch)
+    result = await autotune_entrypoint._measure_workload(
+        Pipeline(),
+        {"vl_lanes": 2},
+        [("table", b"image", "Year’s total 10")],
+        "http://test/v1",
+    )
+    assert result["unresolved_tables"] == expected
+    assert result["outputs"] == ["year s total 10"]
+    assert result["cers"] == [0]
+    (structure,) = result["_table_signatures"]
+    assert sum(part[0] == "td" for part in structure) == 4
+    assert ("☐",) in structure

@@ -91,6 +91,46 @@ API environment.
   `status == 200`, no error is present, and both `predictions/<stem>.md` and
   `responses/<stem>.json` exist and match.
 
+- Select host GPUs with `run --gpu-devices 0,2`. This selects **telemetry**
+  only. Sampling follows UUIDs across changes in enumeration order. The
+  default comes from the process environment, first `OCR_GPU_DEVICES`, then
+  `OCR_GPU_DEVICE`, falling back to host GPU 0. A missing sample has no
+  measured peak. Each device has its own series in the segment.
+  Sampling ends before the final metrics request. Each segment records
+  completed polls, valid points and missing polls per GPU. Only a closed
+  timing journal with complete, nonempty series passes `gpu_samples_complete`.
+  Earlier manifests without poll counts cannot prove telemetry coverage.
+- For groups, pass indices in launcher order or set `OCR_GPU_DEVICES`.
+  Multiple indices use the authenticated coordinator endpoint
+  `/stats?gpu_engines=true` exclusively. Enable API authentication and supply
+  the API token as for parsing. The host checks a digest of the ordered UUIDs.
+  Per-device deltas appear in `segments[].engine_deltas`. A reset or missing
+  counter on any slot excludes that counter from the aggregate. Compare the
+  group using one wall clock across all requests. The single-engine URL is
+  ignored for these runs.
+- A version 2 timing journal records every attempt and the exact selected IDs.
+  Interrupted, legacy or inconsistent records retain their quality evidence
+  with `timing_complete=false` and null throughput. Resume does not repair
+  missing time. Use `--no-resume` with a fresh directory for official runs.
+- Count each valid page once per document occurrence. Count an entire
+  document only when every expected page arrives in order without error.
+  Combine sequential tuning and native PDF runs as 60 times valid pages
+  divided by total wall seconds. Reject candidates with new missing pages
+  or failures, regardless of speed. Report short-element p95 separately.
+- For a frozen single-GPU trial use `run --campaign DIR --variant NAME
+  --device N --env-file PATH`. The client checks the selected container
+  and GPU before the first POST and after timing. It uses the two published
+  ports of that trial. API credentials are excluded from model metrics.
+  Missing or reset counter pairs cannot supply a valid token rate.
+  The trial verifies the model alias and revision, table reread, rectification,
+  serial page processing, pixel and timeout limits and default DPI before launch
+  and again on inspection. Its identity includes a digest of the reported
+  tuning profile and its effective settings.
+- [Trial commands](../scripts/README.md#isolated-gpu-trials) use the
+  [overlay](gpu/compose.trial.yml). The [candidate image](gpu/vllm-033.json)
+  is experimental. Compare it to the pinned engine at the same concurrency,
+  API image, GPU and model revision before changing any defaults.
+
 ## Capabilities and limits
 
 **You can:** verify dataset integrity offline, generate deterministic splits,

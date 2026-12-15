@@ -281,3 +281,88 @@ def test_sibling_keeps_the_callers_separator_style():
     )
     assert sibling(r"C:\repo\compose.yml", "x.yml") == r"C:\repo\x.yml"
     assert sibling("compose.yml", "x.yml") == "x.yml"
+
+
+def test_throughput_launch_has_fresh_id_only_on_managed_up():
+    env = {"OCR_TUNING_OBJECTIVE": "throughput"}
+    current = plan(env=env)
+    assert current.environment["SDM_RUNTIME_ID"]
+    assert (
+        current.environment["SDM_RUNTIME_ID"]
+        != plan(env=env).environment["SDM_RUNTIME_ID"]
+    )
+    for command in ("config", "restart", "build", "verify"):
+        assert "SDM_RUNTIME_ID" not in plan(command, env).environment
+    assert (
+        "SDM_RUNTIME_ID"
+        not in plan(
+            env={**env, **ARCHIVE_ENV, "COMPOSE_PROFILES": "storage"},
+            **{"flag-archive-only": "true"},
+        ).environment
+    )
+
+
+def test_gpu_devices_order():
+    from scripts.stack_core import parse_gpu_devices
+
+    assert parse_gpu_devices("2,0") == (2, 0)
+
+
+def test_gpu_group_plans_independent_pairs_before_public_services():
+    result = plan(env={"OCR_GPU_DEVICES": "2,0"})
+    assert result.resolved["gpu_devices"] == "2,0"
+    assert result.resolved["gpu_device"] == ""
+    assert result.steps[0].argv[-3:] == ["vllm-paddleocr-g2", "ocr-api", "ocr-mcp"]
+    assert all(step.argv.count("--file") == 2 for step in result.steps)
+    starts = [step.argv for step in result.steps if "up" in step.argv]
+    assert starts[0][-2:] == ["vllm-paddleocr-g2", "vllm-paddleocr-g0"]
+    assert starts[1][-2:] == ["ocr-worker-g2", "ocr-worker-g0"]
+    assert [s[-1] for s in starts[2:]] == ["ocr-api", "ocr-mcp"]
+    assert all("--wait" in step for step in starts[:3])
+    assert "8081" not in " ".join(result.summary)
+
+
+@pytest.mark.parametrize(
+    "env,cli,device,devices",
+    [
+        ({"OCR_GPU_DEVICE": "0"}, {"gpu-devices": "2,0"}, "", "2,0"),
+        ({"OCR_GPU_DEVICES": "2,0"}, {"gpu-device": "1"}, "1", ""),
+        ({"OCR_GPU_DEVICES": "2,0"}, {"process-gpu-device": "3"}, "3", ""),
+        ({"OCR_GPU_DEVICE": "0"}, {"process-gpu-devices": "3,1"}, "", "3,1"),
+        (
+            {"OCR_GPU_DEVICE": "2"},
+            {"process-gpu-devices": "3,1", "gpu-device": "1"},
+            "1",
+            "",
+        ),
+    ],
+)
+def test_gpu_selection_is_one_choice_per_source(env, cli, device, devices):
+    result = plan("config", env=env, **cli)
+    assert result.resolved["gpu_devices"] == devices
+    assert result.resolved["gpu_device"] == device
+    assert result.steps[0].argv.count("--file") == (2 if devices else 1)
+
+
+def test_gpu_selection_rejects_conflicts_and_explicit_archive_flags():
+    for level in ("", "process-"):
+        with pytest.raises(ConfigurationError, match="cannot be combined"):
+            plan(**{f"{level}gpu-device": "1", f"{level}gpu-devices": "0,2"})
+    selection = {"OCR_GPU_DEVICE": "1", "OCR_GPU_DEVICES": "0,2"}
+    with pytest.raises(ConfigurationError, match="cannot be combined"):
+        plan("verify", env=selection)
+    archive = {**ARCHIVE_ENV, "OCR_ARCHIVE_ONLY": "true", **selection}
+    assert plan("verify", env=archive).resolved["gpu_devices"] == ""
+    with pytest.raises(ConfigurationError, match="gpu-devices"):
+        plan("verify", env=archive, **{"gpu-devices": "0,2"})
+    with pytest.raises(ConfigurationError):
+        plan("restart", **{"gpu-devices": "0,2"})
+    assert plan("verify", **{"gpu-devices": "0,2"}).resolved["gpu_devices"] == "0,2"
+
+
+@pytest.mark.parametrize("value", ["", "0", "0,0", "0,-1", "1,", "01,2", "all"])
+def test_gpu_devices_invalid(value):
+    from scripts.stack_core import ConfigurationError, parse_gpu_devices
+
+    with pytest.raises(ConfigurationError):
+        parse_gpu_devices(value)

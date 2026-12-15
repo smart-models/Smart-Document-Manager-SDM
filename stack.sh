@@ -13,6 +13,10 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if [[ "$OSTYPE" == msys* ]] && command -v cygpath >/dev/null 2>&1; then
+    # Paths passed over stdin bypass Git Bash's automatic argv conversion.
+    SCRIPT_DIR="$(cygpath -m "$SCRIPT_DIR")"
+fi
 ROOT_DIR="$SCRIPT_DIR"
 COMPOSE_FILE="$ROOT_DIR/compose.yml"
 ENV_FILE="$ROOT_DIR/.env"
@@ -35,6 +39,7 @@ Smart Document Manager stack launcher $LAUNCHER_VERSION
 Examples:
   bash stack.sh up                        build and start the GPU OCR stack
   bash stack.sh up --wait                  start the GPU OCR stack, wait for health
+  bash stack.sh up --gpu-devices 0,2 --dry-run
   bash stack.sh status                    show what is running
   bash stack.sh logs --service ocr-api --tail 200
   bash stack.sh urls                          print the endpoints and their authentication state
@@ -57,6 +62,7 @@ Commands:
 Options, listed under the command that accepts them:
   up      --no-build  --wait  --wait-timeout <seconds>  --skip-verify
   up/config  --frontend / --no-frontend  --gpu-device <index>
+  up/config/verify  --gpu-devices <list>
   config  --show-secrets
   logs    --tail <lines>  --follow  --since <time>  --service <name>
   down    --volumes  --remove-orphans  --yes
@@ -158,11 +164,11 @@ SWITCH_OPTIONS="no-mcp mcp archive-only"
 allowed_options_for() {
     case "$1" in
         up)
-            printf '%s' "no-build wait wait-timeout skip-verify frontend no-frontend gpu-device $SWITCH_OPTIONS $GLOBAL_OPTIONS"
+            printf '%s' "no-build wait wait-timeout skip-verify frontend no-frontend gpu-device gpu-devices $SWITCH_OPTIONS $GLOBAL_OPTIONS"
             ;;
-        verify) printf '%s' "$SWITCH_OPTIONS $GLOBAL_OPTIONS" ;;
+        verify) printf '%s' "gpu-devices $SWITCH_OPTIONS $GLOBAL_OPTIONS" ;;
         config)
-            printf '%s' "show-secrets frontend no-frontend gpu-device $SWITCH_OPTIONS $GLOBAL_OPTIONS"
+            printf '%s' "show-secrets frontend no-frontend gpu-device gpu-devices $SWITCH_OPTIONS $GLOBAL_OPTIONS"
             ;;
         build)   printf '%s' "$SWITCH_OPTIONS $GLOBAL_OPTIONS" ;;
         pull)    printf '%s' "$SWITCH_OPTIONS $GLOBAL_OPTIONS" ;;
@@ -235,13 +241,14 @@ project_name=""
 frontend_flag=false
 no_frontend_flag=false
 gpu_device=""
+gpu_devices=""
 
 while (($#)); do
     # Accept --option=value as well as --option value, for every option that
     # takes one. --tail=5 in particular was rejected as an unknown option, which
     # is the spelling anyone who has used `docker compose logs` reaches for.
     case "$1" in
-        --tail=*|--since=*|--service=*|--wait-timeout=*|--env-file=*|--project-name=*|--gpu-device=*)
+        --tail=*|--since=*|--service=*|--wait-timeout=*|--env-file=*|--project-name=*|--gpu-device=*|--gpu-devices=*)
             set -- "${1%%=*}" "${1#*=}" "${@:2}"
             ;;
     esac
@@ -321,6 +328,13 @@ while (($#)); do
             fi
             gpu_device="$1"
             ;;
+        --gpu-devices)
+            shift
+            if [[ -z "${1:-}" || -n "$gpu_devices" || "$1" == *$'\n'* || "$1" == *$'\r'* ]]; then
+                fail_usage "--gpu-devices requires one list, such as 0,2."
+            fi
+            gpu_devices="$1"
+            ;;
         -h|--help)
             command_name="help"
             ;;
@@ -373,6 +387,7 @@ provided_options=()
 [[ -n "$env_file_override" ]] && provided_options+=(env-file)
 [[ -n "$project_name" ]] && provided_options+=(project-name)
 [[ -n "$gpu_device" ]] && provided_options+=(gpu-device)
+[[ -n "$gpu_devices" ]] && provided_options+=(gpu-devices)
 
 for option in "${provided_options[@]:-}"; do
     [[ -n "$option" ]] || continue
@@ -496,6 +511,25 @@ base+=(--file "$COMPOSE_FILE" --env-file "$runtime_env_file")
 
 # --- recovery commands: pure shell, no planner, no Python ------------------
 
+active_project="${project_name:-${COMPOSE_PROJECT_NAME:-}}"
+if [[ "$requires_configured_environment" == false && -z "$active_project" && -n "$env_file_override" ]]; then
+    if ! recovery_values="$("${base[@]}" config --environment 2>/dev/null)"; then
+        fail_usage "Cannot resolve the recovery project from the selected env file."
+    fi
+    while IFS= read -r line; do
+        if [[ "$line" == COMPOSE_PROJECT_NAME=* ]]; then
+            active_project="${line#*=}"
+            active_project="${active_project%$'\r'}"
+        fi
+    done <<< "$recovery_values"
+fi
+active_project="${active_project:-smart-document-manager}"
+[[ "$active_project" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || fail_usage "Invalid Compose project name."
+active_base="$ROOT_DIR/.sdm-gpu/projects/$active_project"
+if [[ "$requires_configured_environment" == false && -f "$active_base.yml" ]]; then
+    base+=(--file "$active_base.yml")
+fi
+
 case "$command_name" in
     down)
         down_arguments=("${base[@]}" "${all_profiles[@]}" down)
@@ -528,7 +562,10 @@ case "$command_name" in
             fi
         fi
         "${down_arguments[@]}"
-        exit $?
+        if [[ -f "$active_base.json" || -f "$active_base.yml" ]]; then
+            rm -f -- "$active_base.json" "$active_base.yml"
+        fi
+        exit 0
         ;;
     logs)
         compose_arguments=("${base[@]}")
@@ -575,7 +612,7 @@ if ! preflight_python="$(find_python)"; then
     exit 2
 fi
 
-if ! compose_environment="$("${base[@]}" config --environment 2>/dev/null)"; then
+if ! compose_environment="$(unset OCR_GPU_DEVICE OCR_GPU_DEVICES; "${base[@]}" config --environment 2>/dev/null)"; then
     echo "[ERROR] Cannot resolve Compose environment; check .env syntax. Sensitive output withheld." >&2
     exit 2
 fi
@@ -590,6 +627,8 @@ planner_input+="--cli-wait=${wait_for_health}"$'\n'
 planner_input+="--cli-wait-timeout=${wait_timeout}"$'\n'
 planner_input+="--cli-project-name=${project_name}"$'\n'
 planner_input+="--cli-gpu-device=${gpu_device}"$'\n'
+planner_input+="--cli-gpu-devices=${gpu_devices}"$'\n'
+planner_input+="--cli-dry-run=${dry_run}"$'\n'
 # The opposed flags are passed through raw. Folding them into one value, and
 # refusing a pair that contradicts itself, is the planner's job -- doing it here
 # would put the same decision in two languages again.
@@ -602,7 +641,7 @@ planner_input+="--cli-compose-file=${COMPOSE_FILE}"$'\n'
 planner_input+="--cli-env-file=${runtime_env_file}"$'\n'
 
 if ! plan="$(printf '%s' "$planner_input" \
-    | "$preflight_python" "${SCRIPT_DIR}/scripts/stack_core.py" --format=sh)"; then
+    | "$preflight_python" -B "${SCRIPT_DIR}/scripts/gpu_launch.py" --format=sh)"; then
     exit 2
 fi
 
@@ -613,6 +652,8 @@ plan_descriptions=()
 plan_messages=()
 plan_summary=()
 resolved_mcp_server_enabled=true
+gpu_overlay=""
+cold_start=false
 current_step=""
 while IFS= read -r plan_line; do
     # Defensive: the planner writes LF explicitly, but a stray CR here would
@@ -622,11 +663,13 @@ while IFS= read -r plan_line; do
     plan_rest="${plan_line#* }"
     case "$plan_kind" in
         env)
+            case "$plan_rest" in SDM_RUNTIME_ID=*) cold_start=true ;; esac
             export "${plan_rest?}"
             ;;
         resolved)
             case "$plan_rest" in
                 mcp_server_enabled=*) resolved_mcp_server_enabled="${plan_rest#*=}" ;;
+                gpu_overlay=*) gpu_overlay="${plan_rest#*=}" ;;
             esac
             ;;
         message)
@@ -657,6 +700,13 @@ while IFS= read -r plan_line; do
             ;;
     esac
 done <<< "$plan"
+# A resident layout invalidates the cold budget, including with --skip-verify.
+if [[ "$cold_start" == true && -z "$gpu_overlay" && "$dry_run" != true ]]; then
+    if ! resident=$(docker ps --quiet --filter 'name=^/smart-document-manager$' --filter 'name=^/vllm-paddleocr$') || [[ -n "$resident" ]]; then
+        echo "[ERROR] Throughput requires a cold start. Verify Docker and drain and stop the existing inference pair first." >&2
+        exit 2
+    fi
+fi
 if [[ -n "$current_step" ]]; then
     plan_steps+=("$current_step")
 fi
@@ -670,6 +720,8 @@ run_verification() {
 
     local preflight_input="$compose_environment"$'\n'
     preflight_input+="MCP_SERVER_ENABLED=${resolved_mcp_server_enabled}"$'\n'
+    preflight_input+="OCR_GPU_DEVICE=${OCR_GPU_DEVICE-}"$'\n'
+    preflight_input+="OCR_GPU_DEVICES=${OCR_GPU_DEVICES-}"$'\n'
     if ! printf '%s' "$preflight_input" \
         | "$preflight_python" "${SCRIPT_DIR}/scripts/verify_token_config.py"; then
         exit 2
@@ -677,8 +729,12 @@ run_verification() {
 
     # The compose hardening invariants used to run against .env.example only,
     # by hand. Running them against the operator's own env file is the point.
+    local security_options=(--env-file "$runtime_env_file")
+    if [[ -n "$gpu_overlay" ]]; then
+        security_options+=(--overlay "$gpu_overlay")
+    fi
     if ! "$preflight_python" "${SCRIPT_DIR}/scripts/verify_compose_security.py" \
-        --env-file "$runtime_env_file"; then
+        "${security_options[@]}"; then
         exit 2
     fi
 }

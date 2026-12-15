@@ -1,0 +1,16 @@
+# syntax=docker/dockerfile:1.7
+FROM vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+
+# Repository/Launchpad administration is unnecessary in the model server.
+RUN apt-get purge -y python3-apt python3-httplib2 python3-oauthlib \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements/vllm-security.txt /tmp/vllm-security.txt
+# Torch 2.14.0+cu130 in this image requires NCCL 2.30.7. Replace only
+# the 0.32 wheel compatibility pin in the temporary installation file.
+# Unused future exporters conflict with LMCache's supported telemetry stack.
+RUN sed -i 's/^nvidia-nccl-cu13==2\.29\.7/nvidia-nccl-cu13==2.30.7/' /tmp/vllm-security.txt \
+    && python3 -m pip uninstall -y opentelemetry-exporter-otlp-common opentelemetry-exporter-http-transport \
+    && python3 -m pip install --no-cache-dir -r /tmp/vllm-security.txt \
+    && python3 -m pip check \
+    && rm /tmp/vllm-security.txt

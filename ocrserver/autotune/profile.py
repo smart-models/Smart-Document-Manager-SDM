@@ -209,6 +209,7 @@ def _valid_profile(profile: object) -> bool:
             if (
                 not finite_number(measurement.get("output_variation_cer"))
                 or measurement["output_variation_cer"] > 0.002
+                or measurement.get("unresolved_tables", 0) != 0
             ):
                 return False
             hashes = measurement.get("output_sha256")
@@ -247,6 +248,20 @@ def _valid_profile(profile: object) -> bool:
     )
 
 
+def lane_limit(fingerprint: dict, objective: str) -> int:
+    """Bound one document by the running engine, with room for mixed traffic."""
+    tier = fingerprint.get("vllm_tier") or {}
+    cap = fingerprint.get("resolved_seq_limit", tier.get("max_num_seqs", 16))
+    if fingerprint.get("vl_lanes_override") is not None:
+        return cap
+    if fingerprint.get("layout_device_type") == "gpu" and objective != "latency":
+        if objective == "balanced":
+            # Keep the safe baseline available even on very small engines.
+            cap = min(cap, max(2, cap // 2))
+        return min(cap, 64)
+    return cap
+
+
 def profile_matches(
     profile: dict, fingerprint: dict, mode: str, objective: str
 ) -> bool:
@@ -256,5 +271,11 @@ def profile_matches(
     if profile.get("mode") != mode:
         return False
     if profile.get("objective") != objective:
+        return False
+    lanes = profile["decisions"]["vl_lanes"]
+    override = fingerprint.get("vl_lanes_override")
+    if override is not None and lanes != override:
+        return False
+    if lanes > lane_limit(fingerprint, objective):
         return False
     return fingerprints_match(profile.get("fingerprint", {}), fingerprint)

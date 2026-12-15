@@ -28,7 +28,8 @@ WSL stub, when testing the Bash launcher on Windows.
    over stdin to one Python planner, and execute the returned argv arrays.
 2. Every normal `up` runs the token/storage preflight and Compose security
    checks before building. Builds finish before any running service is changed.
-3. Startup waits for vLLM, then local storage when selected, runs `storage-init`
+3. Startup waits for every selected vLLM instance and, for a group, all
+   calibrated workers. It then starts local storage when selected, runs `storage-init`
    synchronously, waits for API calibration/readiness, and finally starts MCP.
    In [archive-only mode](#archive-only-mode) the vLLM stage becomes a
    stop/remove of any leftover model container and the API skips calibration.
@@ -42,9 +43,10 @@ WSL stub, when testing the Bash launcher on Windows.
 |---|---|---|
 | [`../stack.ps1`](../stack.ps1), [`../stack.sh`](../stack.sh) | Arguments, prerequisites, recovery and execution | Changing shell interfaces or process handling |
 | [`stack_core.py`](stack_core.py) | Pure planner and structured config redaction | Changing service selection, startup order or endpoint summaries |
+| [`gpu_launch.py`](gpu_launch.py) and [`gpu_topology.py`](gpu_topology.py) | NVIDIA inventory, Compose overlays and active topology per project | Changing device selection, service isolation or managed transitions |
 | [`../compose.archive-only.yml`](../compose.archive-only.yml) | Overlay merged after `compose.yml` by archive-only runs: parks `vllm-paddleocr`, strips the API's vLLM dependency and GPU reservation, sets `OCR_ARCHIVE_ONLY=true` | Changing what archive-only mode removes from the standard shape |
 | [`verify_token_config.py`](verify_token_config.py) | API/MCP relationships and storage credentials | Changing supported authentication or storage roles |
-| [`verify_compose_security.py`](verify_compose_security.py) | Publication and hardening checks for all four Compose shapes: standard and archive-only, each with and without storage | Changing the Compose security boundary |
+| [`verify_compose_security.py`](verify_compose_security.py) | Publication and hardening checks for standard, archive-only and requested GPU group configurations, each with and without storage | Changing the Compose security boundary |
 | [`configure_storage.py`](configure_storage.py) | Explicit local credential generation | Changing storage setup |
 | [`../tests/test_stack_launchers.py`](../tests/test_stack_launchers.py) | Real-shell tests against fake Docker | Changing commands, flags, recovery or error handling |
 
@@ -58,7 +60,7 @@ positional: the application always requires an NVIDIA GPU. The optional
 |---|---|
 | `help` | Print usage; also the result of a bare invocation |
 | `version` | Report launcher, Engine and Compose versions; missing tools are reported without failure |
-| `verify` | Check tokens/storage and all four Compose shapes (standard and archive-only, with and without storage); no daemon required |
+| `verify` | Check tokens, storage and Compose hardening for standard, archive-only and any requested group, with and without storage. Works without a daemon or GPU. |
 | `up` | Verify, build, start in readiness order and report configured URLs |
 | `build` | Build vLLM's security layer, `ocr-api` and, when enabled, `ocr-mcp`; start nothing |
 | `pull` | Refresh the pinned vLLM base and security layer (or pull a custom image), then selected storage images; failures propagate |
@@ -77,11 +79,12 @@ positional: the application always requires an NVIDIA GPU. The optional
 | `--no-build` | `-NoBuild` | up | Reuse existing images |
 | `--wait` | `-Wait` | up | Also wait for the final MCP healthcheck; upstream stages always wait |
 | `--wait-timeout <seconds>` | `-WaitTimeout <seconds>` | up | Positive per-stage readiness budget, default 3600; implies wait |
-| `--skip-verify` | `-SkipVerify` | up | Explicitly bypass the security preflight |
+| `--skip-verify` | `-SkipVerify` | up | Bypass the general preflight. Host GPU inventory and the dedicated group secret remain required. |
 | `--mcp` / `--no-mcp` | `-Mcp` / `-NoMcp` | up/config/verify/build/pull/restart/urls | Override `MCP_SERVER_ENABLED`; disabled MCP is stopped/removed during up |
 | `--archive-only` | `-ArchiveOnly` | up/config/verify/build/pull/restart/urls | Force `OCR_ARCHIVE_ONLY=true` for this run: serve stored archives with no `vllm-paddleocr`, no GPU reservation and the OCR routes disabled; needs `OCR_STORAGE_ENABLED` and `OCR_STORAGE_BROWSER_ENABLED`, see [Archive-only mode](#archive-only-mode) |
 | `--frontend` / `--no-frontend` | `-Frontend` / `-NoFrontend` | up/config | Override the API's `EXPOSE_FRONTEND` setting |
 | `--gpu-device <index>` | `-GpuDevice <index>` | up/config | Override `OCR_GPU_DEVICE`: the one Docker/NVIDIA GPU index both `vllm-paddleocr` and `ocr-api` reserve |
+| `--gpu-devices <list>` | `-GpuDevices <list>` | up/config/verify | Select a group via `OCR_GPU_DEVICES`, for example `0,2`. Quote the list in PowerShell. |
 | `--show-secrets` | `-ShowSecrets` | config | Print unredacted config, with an explicit stderr warning |
 | `--tail <lines>` | `-Tail <lines>` | logs | Positive line count; suppress implicit follow |
 | `--follow` | `-Follow` | logs | Explicitly follow logs, including with tail/since |
@@ -113,6 +116,66 @@ then configure the tokens described in [`.env.example`](../.env.example).
 The launchers never create or rewrite `.env`. Local storage activation is an
 explicit operation through `python scripts/configure_storage.py`; use that
 script's `--env-file` option when working with an alternate env file.
+
+### GPU selection
+
+The singular and plural options express one choice. The first nonempty layer
+wins across both spellings, in order of CLI, process environment, selected
+file and default GPU 0. At that layer, setting both is an error. For example,
+`-GpuDevice 1` selects only device 1 even if the file sets `OCR_GPU_DEVICES=0,2`.
+Use two or more distinct decimal indices without spaces, signs or leading
+zeroes for a group. The order is preserved. Archive-only mode rejects both
+explicit GPU switches and ignores both inherited selections.
+
+The experimental group runs one private model and OCR worker per selected
+GPU. Each model must fit on its own GPU. Independent documents can run
+concurrently. Each document stays on one worker. Only the coordinator serves
+the public OCR API. The group has no host vLLM Swagger port.
+
+Allow for separate weights, calibration data and memory on each device.
+Each model container has a 16 GiB host memory ceiling and each worker 4 GiB.
+The coordinator starts at 4 GiB for two devices and allows 5 GiB for three,
+6 GiB for four. It reserves one quarter for the rest of the API and budgets
+about 1 GiB per in-flight document. Higher element or upload limits can
+reduce document concurrency. Check actual memory pressure before increasing
+the number of devices. These limits apply to host memory, separately from
+the VRAM budget on each GPU.
+
+Set `OCR_GPU_INTERNAL_SECRET_FILE` to a protected host file with one dedicated
+printable ASCII token without spaces, distinct from API, MCP and storage
+credentials. The file can hold up to 4096 bytes including the optional final
+line ending. Keep this file outside the repository and bind-mounted directories. On Linux, ensure the launcher
+and both services running as UID 1000 can read it. Use mode `0400` or `0600`
+with owner UID 1000, or `0440` or `0640` with group GID 1000. On Windows,
+use a restricted ACL. The coordinator and workers read the file at
+`/run/secrets/ocr_gpu_internal`. Its contents never enter Compose.
+
+`verify` and `config` resolve the requested selection offline. Real OCR
+`up` checks the host indices and UUIDs with `nvidia-smi` before building
+and rechecks them before changing services. Optional per-UUID limits in
+`.sdm-gpu/overrides.json` apply once the host identities are known.
+Keep the defaults until the individual GPUs have been qualified.
+
+After a build, a change of GPU selection or a fresh group generation first
+checks the project and service labels of the old containers and probes
+the running API's authenticated `/stats`. Stop sending work and wait for
+requests to finish before switching. Busy or unreachable APIs block the
+transition. If a failed worker leaves `gpu_workers_busy` above zero and
+the coordinator cannot confirm completion, inspect the logs and outstanding
+jobs. Use an explicit `down` without `--volumes` after accounting for
+unfinished work. Then run `up` with the intended selection. The automatic
+transition stops the API, then workers and models with a
+bounded wait and no forced kill. A timeout can leave a partially stopped
+stack. Inspect `status` and `logs` before retrying. The launcher keeps
+named volumes and leaves storage and unrelated applications alone.
+
+The ignored `.sdm-gpu/` directory stores a per-project recovery overlay
+and an atomic JSON record of the selected indices, UUIDs, schema version
+and service names. They are installed before the first start so that a
+failed startup is recoverable. `status`, `logs`, `restart` and `down` use the
+recorded selection even if the env file later changes. A successful `down`
+clears the active record. Specify the same project name for recovery.
+Dry runs perform no writes or hardware probes.
 
 The default `OCR_VLLM_IMAGE=ocr-vllm:0.32.0-security` is built from
 `Dockerfile.vllm`. When migrating from the old upstream `v0.26.0` default, replace
@@ -179,8 +242,8 @@ archive-only until the value is edited or overridden from the shell
 (`OCR_ARCHIVE_ONLY=false`), because shell variables outrank the env file. It
 needs `OCR_STORAGE_ENABLED=true`,
 `OCR_STORAGE_BROWSER_ENABLED=true` and archives created by earlier OCR runs:
-nothing new is recognized, `--gpu-device` / `-GpuDevice` is refused together
-with it and `OCR_GPU_DEVICE` in `.env` is ignored for that run.
+nothing new is recognized. Both explicit GPU switches are refused. Inherited
+`OCR_GPU_DEVICE` and `OCR_GPU_DEVICES` are ignored for that run.
 
 | Command | Archive-only behaviour |
 |---|---|
@@ -240,6 +303,19 @@ pwsh .\stack.ps1 up -GpuDevice 1 -Wait
 bash stack.sh up --gpu-device 1 --wait
 ```
 
+**Preview an experimental GPU group** and verify its dedicated secret
+before starting on a suitable host.
+
+```powershell
+pwsh .\stack.ps1 up -GpuDevices '0,2' -DryRun
+pwsh .\stack.ps1 verify -GpuDevices '0,2'
+```
+
+```bash
+bash stack.sh up --gpu-devices 0,2 --dry-run
+bash stack.sh verify --gpu-devices 0,2
+```
+
 **Inspect readiness and recent logs:**
 
 ```powershell
@@ -288,10 +364,103 @@ pwsh .\stack.ps1 down
 bash stack.sh down
 ```
 
+### Isolated GPU trials
+
+`python scripts/gpu_trial.py` operates on one `--campaign DIR --variant NAME
+--device N` at a time. Use an ignored directory. Export reference A using
+`git archive 8e684ffd68fe3471882746979f180603da77f0c1` into `DIR/A/source`.
+Give each comparison its own export under `DIR/NAME/source`. The host tools
+stay outside the export. For B explicitly list any new Python files with
+repeatable `--allow-source path` flags on freeze. For untracked synthetic
+calibration PDFs, add `--allow-source calibration/field_report.pdf` and
+`--allow-source calibration/operations_bulletin.pdf`. These two files must
+match the SHA-256 hashes in the repository's `calibration/manifest.json`,
+which must also match the exported copy. Never copy a working tree
+with credentials, model caches or trial outputs.
+
+1. `freeze --source DIR/A/source` builds dedicated images and saves source
+   hashes, image IDs and installed package versions in `DIR/A/seal-N.json`.
+   Use another name for each build. Only a separate candidate may specify
+   `--recipe Dockerfile.vllm-033`.
+2. `validate --env-file PATH` checks Compose, image IDs and device UUID
+   without starting services. The environment file defaults to the root
+   local configuration. Use the same file for `activate`. This trial runs
+   only the model and API with separate volumes and storage disabled.
+3. `activate` starts the pair with builds and pulls disabled. Only override
+   candidate concurrency with `--lanes N` or `--slots N` (shared VL slots).
+   Use a cold GPU and free loopback ports. Allow time for isolated cold caches.
+4. Save `inspect` JSON before and after each run, outside the timer. Discard
+   a measurement if either check fails or `run_identity` changes. Compare
+   A, B and A again. Confirm the same A source and image IDs after restart.
+5. `stop` drains and removes only the owned pair. It preserves trial volumes.
+
+Use the same `--campaign`, `--variant`, `--device` and `--env-file` for both
+measurement tools. For example, with A on host GPU 0 and the default env file,
+run these two commands from the repository root after activation.
+
+```powershell
+python benchmark.py run --campaign docs/trial --variant A --device 0 --split tuning --input-format pdf --dpi 250 --source-dpi 200 --no-resume --output-dir docs/trial/tuning-A1
+python scripts/verify_gpu_profile.py --campaign docs/trial --variant A --device 0 --scenario native --output-dir docs/trial/native-A1
+```
+
+The native corpus contains 88 pages. Choose `crops` for element requests or `mixed` with
+`--clients 4` or `--clients 12`. The verifier reads the upstream token and
+loopback API port from the process or local configuration. It never retries
+inference. Use a fresh directory for each run. See the [benchmark
+contract](../benchmarks/README.md#behaviour-contracts).
+
+Trials require 250 DPI, serial layout, table reread enabled, rectification
+off and the stock limits for page pixels and timeouts. Both the API and
+engine must use the pinned revision and the `PaddleOCR-VL-0.9B` alias.
+Inspection includes the normalized settings and a profile digest. Keep
+the host measurement files unchanged across the comparison.
+
+For an isolated calibration run, `verify_autotune_live.py` accepts
+`--objective balanced|latency|throughput` (default `balanced`).
+A managed `up` with the throughput objective assigns a fresh internal
+`SDM_RUNTIME_ID` to both containers. Start from a drained, stopped pair
+so that current free memory does not already account for a layout process.
+Container restart retains this identity. A second throughput `up` with a
+running pair fails before replacement. Once stopped, a new throughput `up`
+creates a new generation. This ID does not enter the hardware profile cache key.
+If an automatic model restart would change engine limits within the same
+generation, startup fails. Drain and stop the pair, then run a fresh
+launcher `up` so layout and vLLM agree on the new limits.
+
+### Qualifying a new device
+
+Keep the shipped quick, balanced profile for mixed use. A fixed lane count
+requires evidence for the specific device, image, model and container limits.
+No fixed throughput configuration has passed all acceptance checks. For an
+isolated, cold run on a compatible device with the pinned vLLM 0.32.0 image,
+use a dedicated shell and leave manual lane and engine overrides unset.
+The following examples use device 0.
+
+```powershell
+$env:OCR_AUTOTUNE = 'full'
+$env:OCR_TUNING_OBJECTIVE = 'throughput'
+$env:OCR_VL_LANES = ''
+pwsh .\stack.ps1 up -GpuDevice 0 -Wait
+(Invoke-RestMethod http://127.0.0.1:8020/health).autotune
+```
+
+```bash
+OCR_AUTOTUNE=full OCR_TUNING_OBJECTIVE=throughput OCR_VL_LANES='' bash stack.sh up --gpu-device 0 --wait
+curl -fsS http://127.0.0.1:8020/health | python3 -c 'import json,sys; print(json.load(sys.stdin)["autotune"])'
+```
+
+For one GPU, check `autotune.action` and `autotune.effective`. A fallback
+means calibration did not succeed. In group mode the coordinator reports
+`autotune.action="per_worker"`. Check each worker's startup logs for its
+calibration and compare `gpu_workers_ready` with `gpu_workers_total` in
+`/stats`. After startup the group can stay healthy at reduced capacity.
+Repeat the qualification after changes to the GPU, model, image or resource
+limits. Do not copy profiles across devices.
+
 ## Verification
 
 ```text
-python -m pytest tests/test_stack_core.py tests/test_stack_verifiers.py tests/test_stack_launchers.py tests/test_storage_setup.py -q
+python -m pytest tests/test_stack_core.py tests/test_stack_verifiers.py tests/test_stack_launchers.py tests/test_gpu_launch.py tests/test_gpu_topology.py tests/test_storage_setup.py -q
 python -m compileall ocr_server.py autotune_entrypoint.py ocrserver vllm calibration scripts
 docker compose config --quiet
 ```

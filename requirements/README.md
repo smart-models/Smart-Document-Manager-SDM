@@ -161,6 +161,14 @@ Run the actual network audit separately; local parser tests do not prove it is c
 | OSV unavailable | Retry deliberately; do not classify the audit as clean |
 | New snapshot lacks a release SBOM | Update release workflow required evidence with the inventory |
 
+The optional [vLLM 0.33.0 recipe](../Dockerfile.vllm-033) is an isolated
+Linux AMD64 experiment. [Pinned inputs](../benchmarks/gpu/vllm-033.json)
+identify the upstream index and platform manifest. The experiment replaces
+only the NCCL compatibility pin in its temporary copy of the requirements.
+Torch 2.14.0+cu130 requires NCCL 2.30.7. Production 0.32 keeps 2.29.7.
+Keep the other security fixes and run `pip check` in the built image. Recapture inventories,
+review audit findings and complete GPU qualification before any promotion.
+
 ## Invariants
 
 `tests/test_dependency_inventory.py` checks direct pins, upstream image and hashes.

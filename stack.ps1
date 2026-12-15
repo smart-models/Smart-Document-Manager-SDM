@@ -67,6 +67,7 @@ param(
     [string]$ProjectName,
     # A string, not an int: the planner validates it for both launchers.
     [string]$GpuDevice,
+    [string]$GpuDevices,
     [string[]]$Service,
     [string]$Since,
     [Nullable[int]]$Tail,
@@ -125,6 +126,7 @@ Smart Document Manager stack launcher $launcherVersion
 Examples:
   pwsh stack.ps1 up                        build and start the GPU OCR stack
   pwsh stack.ps1 up -Wait                  start the GPU OCR stack, wait for health
+  pwsh stack.ps1 up -GpuDevices '0,2' -DryRun
   pwsh stack.ps1 status                    show what is running
   pwsh stack.ps1 logs -Service ocr-api -Tail 200
   pwsh stack.ps1 urls                          print the endpoints and their authentication state
@@ -147,6 +149,7 @@ Commands:
 Options, listed under the command that accepts them:
   up      -NoBuild  -Wait  -WaitTimeout <seconds>  -SkipVerify
   up/config  -Frontend / -NoFrontend  -GpuDevice <index>
+  up/config/verify  -GpuDevices <list>
   config  -ShowSecrets
   logs    -Tail <lines>  -Follow  -Since <time>  -Service <name>
   down    -Volumes  -RemoveOrphans  -Yes
@@ -240,11 +243,11 @@ $switchOptions = @("no-mcp", "mcp", "archive-only")
 $allowedOptions = @{
     "up"     = @(
         "no-build", "wait", "wait-timeout",
-        "skip-verify", "frontend", "no-frontend", "gpu-device"
+        "skip-verify", "frontend", "no-frontend", "gpu-device", "gpu-devices"
     ) + $switchOptions + $globalOptions
-    "verify" = $switchOptions + $globalOptions
+    "verify" = @("gpu-devices") + $switchOptions + $globalOptions
     "config" = @(
-        "show-secrets", "frontend", "no-frontend", "gpu-device"
+        "show-secrets", "frontend", "no-frontend", "gpu-device", "gpu-devices"
     ) +
         $switchOptions + $globalOptions
     "build"   = @() + $switchOptions + $globalOptions
@@ -270,6 +273,7 @@ $optionDisplayNames = @{
     "env-file"          = "-EnvFile"
     "project-name"      = "-ProjectName"
     "gpu-device"        = "-GpuDevice"
+    "gpu-devices"       = "-GpuDevices"
     "follow"           = "-Follow"
     "service"           = "-Service"
     "since"             = "-Since"
@@ -311,6 +315,10 @@ $waitTimeoutProvided = $PSBoundParameters.ContainsKey("WaitTimeout")
 $envFileProvided = -not [string]::IsNullOrWhiteSpace($EnvFile)
 $projectNameProvided = -not [string]::IsNullOrWhiteSpace($ProjectName)
 $gpuDeviceProvided = -not [string]::IsNullOrEmpty($GpuDevice)
+$gpuDevicesProvided = $PSBoundParameters.ContainsKey("GpuDevices")
+if ($gpuDevicesProvided -and (-not $GpuDevices -or $GpuDevices -match '[\r\n]')) {
+    Exit-Usage "-GpuDevices requires one list, such as '0,2'."
+}
 # A comma-separated value is split here rather than left to the binder.
 # Invoked as `pwsh -File stack.ps1 ... -Service a,b` -- which is how the
 # launcher is documented and how the tests drive it -- PowerShell passes every
@@ -363,6 +371,7 @@ if ($waitTimeoutProvided) { $providedOptions += "wait-timeout" }
 if ($envFileProvided) { $providedOptions += "env-file" }
 if ($projectNameProvided) { $providedOptions += "project-name" }
 if ($gpuDeviceProvided) { $providedOptions += "gpu-device" }
+if ($gpuDevicesProvided) { $providedOptions += "gpu-devices" }
 
 foreach ($option in $providedOptions) {
     if ($option -notin $allowedOptions[$Command]) {
@@ -503,6 +512,26 @@ $base += @("--file", $compose, "--env-file", $runtimeEnvFile)
 
 # --- recovery commands: pure shell, no planner, no Python ------------------
 
+$activeProject = $ProjectName
+if (-not $activeProject) { $activeProject = $env:COMPOSE_PROJECT_NAME }
+if (-not $requiresConfiguredEnvironment -and -not $activeProject -and $envFileProvided) {
+    $recoveryValues = & docker @base config --environment 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Exit-Usage "Cannot resolve the recovery project from the selected env file."
+    }
+    foreach ($line in $recoveryValues) {
+        if ($line -cmatch '^COMPOSE_PROJECT_NAME=(.*)$') { $activeProject = $Matches[1] }
+    }
+}
+if (-not $activeProject) { $activeProject = "smart-document-manager" }
+if ($activeProject -cnotmatch '^[a-z0-9][a-z0-9_-]*$') {
+    Exit-Usage "Invalid Compose project name."
+}
+$activeBase = Join-Path $root ".sdm-gpu/projects/$activeProject"
+if (-not $requiresConfiguredEnvironment -and (Test-Path -LiteralPath "$activeBase.yml" -PathType Leaf)) {
+    $base += @("--file", "$activeBase.yml")
+}
+
 switch ($Command) {
     "down" {
         $downArguments = $base + $allProfileArguments + "down"
@@ -537,7 +566,15 @@ switch ($Command) {
             }
         }
         & docker @downArguments
-        exit $LASTEXITCODE
+        $downExitCode = $LASTEXITCODE
+        if ($downExitCode -eq 0) {
+            foreach ($stateFile in @("$activeBase.json", "$activeBase.yml")) {
+                if (Test-Path -LiteralPath $stateFile -PathType Leaf) {
+                    Remove-Item -LiteralPath $stateFile
+                }
+            }
+        }
+        exit $downExitCode
     }
     "logs" {
         $composeArguments = @($base)
@@ -590,7 +627,20 @@ $originalPlanEnvironment = @{}
 $commandExitCode = 0
 
 try {
-    $composeEnvironment = & docker @base config --environment 2>$null
+    # Keep both file-level choices together for the planner. Its own process
+    # inherits the original pair after this single Compose call.
+    $gpuSelectionKeys = @("OCR_GPU_DEVICE", "OCR_GPU_DEVICES")
+    try {
+        foreach ($name in $gpuSelectionKeys) {
+            $originalPlanEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+            [Environment]::SetEnvironmentVariable($name, [NullString]::Value, 'Process')
+        }
+        $composeEnvironment = & docker @base config --environment 2>$null
+    } finally {
+        foreach ($name in $gpuSelectionKeys) {
+            [Environment]::SetEnvironmentVariable($name, $originalPlanEnvironment[$name], 'Process')
+        }
+    }
     if ($LASTEXITCODE -ne 0) {
         [Console]::Error.WriteLine("[ERROR] Cannot resolve Compose environment; check .env syntax. Sensitive output withheld.")
         exit 2
@@ -612,6 +662,10 @@ try {
     if ($gpuDeviceProvided) {
         $plannerLines += "--cli-gpu-device=$GpuDevice"
     }
+    if ($gpuDevicesProvided) {
+        $plannerLines += "--cli-gpu-devices=$GpuDevices"
+    }
+    $plannerLines += "--cli-dry-run=$($DryRun.IsPresent.ToString().ToLowerInvariant())"
     # The opposed flags are passed through raw. Folding them into one value,
     # and refusing a pair that contradicts itself, is the planner's job --
     # doing it here would put the same decision in two languages again.
@@ -629,7 +683,7 @@ try {
     $plannerLines += "--cli-env-file=$runtimeEnvFile"
 
     $planText = $plannerLines -join "`n" |
-        & $preflightPython (Join-Path $scriptsDir "stack_core.py")
+        & $preflightPython -B (Join-Path $scriptsDir "gpu_launch.py")
     if ($LASTEXITCODE -ne 0) { exit 2 }
     $plan = ($planText | Out-String) | ConvertFrom-Json
 
@@ -642,6 +696,16 @@ try {
         [Environment]::SetEnvironmentVariable(
             $property.Name, [string]$property.Value, "Process"
         )
+    }
+
+    # A throughput launch needs an uncontaminated cold GPU measurement.
+    # Check before any build or container replacement, even with -SkipVerify.
+    if (-not $DryRun -and -not $plan.resolved.gpu_devices -and $plan.environment.PSObject.Properties['SDM_RUNTIME_ID']) {
+        $resident = & docker ps --quiet --filter 'name=^/smart-document-manager$' --filter 'name=^/vllm-paddleocr$'
+        if ($LASTEXITCODE -ne 0 -or $resident) {
+            [Console]::Error.WriteLine("[ERROR] Throughput requires a cold start. Verify Docker and drain and stop the existing inference pair first.")
+            exit 2
+        }
     }
 
     $resolvedMcpServerEnabled = $plan.resolved.mcp_server_enabled
@@ -660,6 +724,8 @@ try {
 
         $lines = @($composeEnvironment)
         $lines += "MCP_SERVER_ENABLED=$resolvedMcpServerEnabled"
+        $lines += "OCR_GPU_DEVICE=$($plan.resolved.gpu_device)"
+        $lines += "OCR_GPU_DEVICES=$($plan.resolved.gpu_devices)"
         $lines -join "`n" |
             & $preflightPython (Join-Path $scriptsDir "verify_token_config.py")
         if ($LASTEXITCODE -ne 0) { exit 2 }
@@ -667,9 +733,13 @@ try {
         # The compose hardening invariants used to run against .env.example
         # only, by hand. Running them against the operator's own env file is
         # the point.
+        $securityOptions = @("--env-file", $runtimeEnvFile)
+        if ($plan.resolved.gpu_devices) {
+            $securityOptions += @("--overlay", $plan.resolved.gpu_overlay)
+        }
         & $preflightPython (
             Join-Path $scriptsDir "verify_compose_security.py"
-        ) --env-file $runtimeEnvFile
+        ) @securityOptions
         if ($LASTEXITCODE -ne 0) { exit 2 }
     }
 

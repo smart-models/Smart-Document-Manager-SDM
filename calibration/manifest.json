@@ -10,11 +10,11 @@
     "license_sha256": "7a083b136e64d064794c3419751e5c7dd10d2f64c108fe5ba161eae5e5958a93"
   },
   "fixtures": {
-    "origin": "Existing checked-in corpus preserved; form943.pdf is the official IRS 2025 Form 943 (three pages).",
+    "origin": "Six original fixtures plus two synthetic reports for GPU layout. The three-page form943.pdf is the official IRS 2025 Form 943.",
     "files": [
       {
         "path": "ground_truth.json",
-        "sha256": "b3b24ab1c67486923c85ec87d5735ae00eb780aff9090a399eb063522b6868dd"
+        "sha256": "05f7fd306b69b647c8924aaa19d6db829162ae4ec332a6e39810053a095afd37"
       },
       {
         "path": "plain_text.png",
@@ -43,12 +43,26 @@
       {
         "path": "form943.txt",
         "sha256": "8b17bc68c0f2ce667667c9cbe9eb2fa92a178310dde498651746ceaa82577cab"
+      },
+      {
+        "path": "field_report.pdf",
+        "sha256": "28f7fd81e3380ac806bb3a7b118debb599fc63b8263aa76af95699ebc07654ee"
+      },
+      {
+        "path": "operations_bulletin.pdf",
+        "sha256": "afbfa219ba137341e9f992759f6495efc8010625b2572f4790b6d13c47dae35a"
       }
     ],
     "sources": {
       "form943.pdf": {
         "url": "https://www.irs.gov/pub/irs-pdf/f943.pdf",
-        "description": "IRS Form 943 (2025), Employer’s Annual Federal Tax Return for Agricultural Employees; U.S. government publication."
+        "description": "IRS Form 943 (2025), Employer\u2019s Annual Federal Tax Return for Agricultural Employees; U.S. government publication."
+      },
+      "field_report.pdf": {
+        "description": "Original text and layout rendered by calibration/generate.py with the bundled DejaVu Sans font."
+      },
+      "operations_bulletin.pdf": {
+        "description": "Original text and layout rendered by calibration/generate.py with the bundled DejaVu Sans font."
       }
     }
   },

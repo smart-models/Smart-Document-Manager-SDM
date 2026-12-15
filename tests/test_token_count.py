@@ -192,6 +192,7 @@ class TokenPipeline:
         timeout,
         *,
         close_images=False,
+        encode_images=True,
         dpi=None,
         reread=False,
     ):

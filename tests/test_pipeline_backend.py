@@ -502,6 +502,8 @@ async def test_timeout_during_initialization_does_not_start_inference(
 @pytest.mark.parametrize("cancel_request", [False, True])
 async def test_http_parse_retains_native_slot_and_pdf_images(cancel_request):
     import base64
+    import weakref
+    import gc
 
     import httpx
 
@@ -519,7 +521,7 @@ async def test_http_parse_retains_native_slot_and_pdf_images(cancel_request):
 
     class Backend(PipelineBackend):
         async def parse_document(self, images, *args, **kwargs):
-            captured.extend(images)
+            captured.extend(weakref.ref(image) for image in images)
             return await super().parse_document(images, *args, **kwargs)
 
     settings = Settings(request_timeout=2, page_timeout=0.2, parse_dpi=72)
@@ -547,13 +549,17 @@ async def test_http_parse_retains_native_slot_and_pdf_images(cancel_request):
                 assert response.status_code == 200
                 assert response.json()["pages"][0]["error"]
             assert sem.locked()
-            assert captured[0].getpixel((10, 10))
+            assert captured[0]() is not None
+            assert captured[0]().flags.owndata
+            assert captured[0]()[10, 10, 2] > 240
         finally:
             release.set()
             await backend.aclose(2)
         assert not sem.locked()
-        with pytest.raises(ValueError):
-            captured[0].getpixel((10, 10))
+        del request
+        await asyncio.sleep(0)
+        gc.collect()
+        assert captured[0]() is None
 
 
 @pytest.mark.asyncio
@@ -731,6 +737,187 @@ class RereadPipeline:
 
 def reread_backend(pipeline):
     return PipelineBackend(Settings(), "http://unused", _pipeline=pipeline)
+
+
+NOTE = "Cost of delivery within the city for 12 parcels is EUR 5.00 plus 1.00 tax"
+PRICE_ROWS = (
+    "<tr><td>Zone</td><td>Service</td><td>Price</td></tr>"
+    "<tr><td>City</td><td>Express</td><td>EUR 8.00</td></tr>"
+    "<tr><td>City</td><td>Standard</td><td>EUR 5.00</td></tr>"
+)
+PRICE_TABLE = f"<table>{PRICE_ROWS}</table>"
+NOTE_ROW = (
+    "<tr><td>Cost of delivery within the city for 12 parcels</td>"
+    "<td>is EUR 5.00</td><td>plus 1.00 tax</td></tr>"
+)
+WITH_NOTE = f"<table>{PRICE_ROWS}{NOTE_ROW}</table>"
+
+
+def overlapping_note(table=WITH_NOTE, note=NOTE, *, top=225):
+    return PaddlePage(
+        PaddleBlock("table", [30, 100, 1600, 245], table),
+        PaddleBlock("vision_footnote", [30, top, 1500, top + 45], note),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "last_row",
+    [
+        NOTE_ROW,
+        NOTE_ROW.replace(
+            "Cost of delivery within the city", "Cst of dalivny wthin tbe cty"
+        ),
+    ],
+    ids=["complete", "partially-visible"],
+)
+async def test_overlapping_footnote_is_verified_on_small_table_before_replacement(
+    last_row,
+):
+    original = WITH_NOTE.replace(NOTE_ROW, last_row)
+    pipeline = RereadPipeline([overlapping_note(original)], second=PRICE_TABLE)
+    backend = reread_backend(pipeline)
+    try:
+        [page] = await backend.parse_document(
+            [PAGE], 16, 120, 600, dpi=250, reread=True
+        )
+    finally:
+        await backend.aclose(1)
+    assert [b.content for b in page["blocks"]] == [PRICE_TABLE, NOTE]
+    assert page["markdown"] == PRICE_TABLE + "\n\n" + NOTE
+    [suspect] = page["quality"]["suspects"]
+    assert suspect["reason"] == "footnote_overlap"
+    assert suspect["reread"] == "kept"
+    assert len(pipeline.rereads) == 1
+    assert "min_pixels" not in pipeline.rereads[0][1]
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        overlapping_note(top=245),
+        overlapping_note(note=NOTE.replace("5.00", "6.00")),
+        overlapping_note(note="Another delivery of 12 parcels for 5.00 and 1.00"),
+        overlapping_note(table=WITH_NOTE.replace("<td>", '<td colspan="2">', 1)),
+        overlapping_note(table=PRICE_TABLE),
+    ],
+)
+def test_distinct_footnote_or_non_plain_grid_is_not_suspect(page):
+    result = PipelineBackend._extract_result(page, dpi=250)
+    assert not result["quality"]["suspects"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "second,enabled,expected",
+    [
+        (PRICE_TABLE.replace("5.00", "6.00"), True, "rejected"),
+        (PRICE_TABLE.replace("Express", "Regular"), True, "rejected"),
+        (PRICE_TABLE.replace("<td>", '<td rowspan="2">', 1), True, "rejected"),
+        (WITH_NOTE, True, "rejected"),
+        (RuntimeError("unavailable"), True, "skipped"),
+        (PRICE_TABLE, False, "off"),
+    ],
+)
+async def test_unconfirmed_overlap_preserves_the_original(second, enabled, expected):
+    pipeline = RereadPipeline([overlapping_note()], second=second)
+    backend = reread_backend(pipeline)
+    try:
+        [page] = await backend.parse_document(
+            [PAGE], 4, 120, 600, dpi=250, reread=enabled
+        )
+    finally:
+        await backend.aclose(1)
+    assert [b.content for b in page["blocks"]] == [WITH_NOTE, NOTE]
+    assert page["markdown"] == WITH_NOTE + "\n\n" + NOTE
+    assert page["quality"]["suspects"][0]["reread"] == expected
+    assert len(pipeline.rereads) == int(enabled)
+
+
+@pytest.fixture
+def form_readings():
+    stub = "<table><tr><td>1</td><td>Tax due . .</td></tr></table>"
+    incomplete = (
+        "<table>"
+        + "".join(
+            f"<tr><td>{n}</td><td>Year&#x27;s tax</td><td>{n}</td></tr>"
+            for n in range(1, 17)
+        )
+        + "<tr><td>17</td><td>Refund or credit</td><td></td></tr></table>"
+    )
+    complete = (
+        incomplete.replace("</tr>", "<td></td></tr>")
+        .replace("Refund or credit", "☐ Refund or ☐ credit")
+        .replace("&#x27;", "’")
+    )
+
+    return stub, incomplete, complete
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["complete", "failed", "changed"])
+async def test_cut_numbered_form_recovers_blank_column_and_checkboxes(
+    form_readings, outcome
+):
+    """A fluent reread can omit both the input column and the controls."""
+    stub, incomplete, complete = form_readings
+    verification = {
+        "complete": complete,
+        "failed": RuntimeError("unavailable"),
+        "changed": complete.replace("17", "18"),
+    }[outcome]
+
+    class FormPipeline(RereadPipeline):
+        def predict(self, crop, **kwargs):
+            self.second = {2_007_040: incomplete, 1_003_520: verification}[
+                kwargs["max_pixels"]
+            ]
+            return super().predict(crop, **kwargs)
+
+    pipeline = FormPipeline([table_page(stub, bbox=(0, 0, 1500, 1500))])
+    backend = reread_backend(pipeline)
+    [page] = await backend.parse_document([PAGE], 16, 120, 600, dpi=250, reread=True)
+    await backend.aclose(1)
+
+    expected = complete if outcome == "complete" else incomplete
+    assert page["blocks"][1].content == expected
+    assert expected in page["markdown"]
+    assert page["quality"]["suspects"][0]["reread"] == "kept"
+    assert [opts["max_pixels"] for _, opts in pipeline.rereads] == [
+        2_007_040,
+        1_003_520,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_form_verification_deadline_preserves_accepted_reread_and_order(
+    monkeypatch, form_readings
+):
+    from ocrserver import pipeline_backend
+
+    monkeypatch.setattr(pipeline_backend, "REREAD_SECONDS", 0.4)
+    stub, incomplete, complete = form_readings
+    finished = threading.Event()
+
+    class SlowVerification(RereadPipeline):
+        def predict(self, crop, **kwargs):
+            if self.rereads:
+                finished.wait(2)
+                self.second = complete
+            return super().predict(crop, **kwargs)
+
+    pipeline = SlowVerification([table_page(stub), text_page("next")], incomplete)
+    backend = reread_backend(pipeline)
+    try:
+        pages = await backend.parse_document([PAGE] * 2, 16, 0.6, 1.2, reread=True)
+    finally:
+        finished.set()
+        await backend.aclose(3)
+
+    assert len(pipeline.rereads) == 2
+    assert pages[0]["blocks"][1].content == incomplete
+    assert pages[0]["quality"]["suspects"][0]["reread"] == "kept"
+    assert pages[1]["markdown"] == "next"
 
 
 def test_extract_result_reports_layout_score_and_suspect_blocks():
@@ -1297,3 +1484,19 @@ async def test_a_failed_crop_of_one_block_leaves_the_page_other_rereads(monkeypa
     assert [s["reread"] for s in result["quality"]["suspects"]] == ["skipped", "kept"]
     assert result["blocks"][1].content == FULL
     await backend.aclose(1)
+
+
+def test_skip_png(monkeypatch):
+    from types import SimpleNamespace
+    import ocrserver.pipeline_backend as backend
+
+    def unexpected(image):
+        raise AssertionError("PNG encoding was not requested")
+
+    monkeypatch.setattr(backend, "image_to_png_bytes", unexpected)
+    res = SimpleNamespace(
+        markdown={"markdown_texts": "abc", "markdown_images": {"a": object()}},
+        json={},
+    )
+    page = backend.PipelineBackend._extract_result(res, encode_images=False)
+    assert page["images"] == [] and page["markdown"] == "abc"

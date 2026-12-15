@@ -7,6 +7,7 @@ import re
 import sys
 from dataclasses import asdict, dataclass, field
 from typing import Mapping
+from uuid import uuid4
 
 HARDWARE_PROFILES: tuple[str, ...] = ()  # This application requires NVIDIA GPU.
 DEFAULT_WAIT_TIMEOUT = "3600"
@@ -80,6 +81,57 @@ def switch(cli: Mapping[str, str], name: str, fallback: bool) -> bool:
     return positive or (fallback and not negative)
 
 
+def parse_gpu_devices(value: str) -> tuple[int, ...]:
+    """Parse a parallel group without expanding an implicit device list."""
+    parts = value.split(",")
+    if len(parts) < 2 or any(not re.fullmatch(r"0|[1-9][0-9]*", p) for p in parts):
+        raise ConfigurationError("Expected distinct GPU indices such as 0,2")
+    try:
+        ids = tuple(map(int, parts))
+    except ValueError as exc:
+        raise ConfigurationError("Invalid GPU index") from exc
+    if len(set(ids)) != len(ids):
+        raise ConfigurationError("Duplicate GPU index")
+    return ids
+
+
+def gpu_selection(
+    environment: Mapping[str, str], cli: Mapping[str, str], archive_only: bool
+) -> tuple[str, str]:
+    """Resolve the two spellings as a single choice at each precedence level."""
+    command = cli["command"].lower()
+    single, group = cli.get("gpu-device", ""), cli.get("gpu-devices", "")
+    if single and command not in {"up", "config"}:
+        raise ConfigurationError("--gpu-device supports up and config only.")
+    if group and command not in {"up", "config", "verify"}:
+        raise ConfigurationError("--gpu-devices supports up, config and verify only.")
+    if archive_only:
+        if single or group:
+            raise ConfigurationError(
+                "--gpu-device and --gpu-devices have no effect in archive-only mode."
+            )
+        return "", ""
+    for gpu, devices in (
+        (single, group),
+        (cli.get("process-gpu-device", ""), cli.get("process-gpu-devices", "")),
+        (environment.get("OCR_GPU_DEVICE", ""), environment.get("OCR_GPU_DEVICES", "")),
+    ):
+        if gpu and devices:
+            raise ConfigurationError(
+                "OCR_GPU_DEVICE and OCR_GPU_DEVICES cannot be combined at one level."
+            )
+        if devices:
+            parse_gpu_devices(devices)
+            return "", devices
+        if gpu:
+            if not re.fullmatch(r"0|[1-9][0-9]*", gpu):
+                raise ConfigurationError(
+                    "--gpu-device and OCR_GPU_DEVICE must be one GPU index, such as 1."
+                )
+            return gpu, ""
+    return "0", ""
+
+
 def build_plan(environment: Mapping[str, str], cli: Mapping[str, str]) -> Plan:
     """Resolve intent into ordered steps, preserving Compose's resolved precedence."""
     command = cli.get("command", "").lower()
@@ -151,33 +203,31 @@ def build_plan(environment: Mapping[str, str], cli: Mapping[str, str]) -> Plan:
         frontend = switch(cli, "frontend", True)
         result.environment["EXPOSE_FRONTEND"] = str(frontend).lower()
         result.resolved["expose_frontend"] = str(frontend).lower()
-    if archive_only and cli.get("gpu-device"):
-        raise ConfigurationError(
-            "--gpu-device has no effect in archive-only mode: no service reserves "
-            "a GPU."
-        )
-    if command in {"up", "config"} and archive_only:
-        result.resolved["gpu_device"] = ""
-        if command == "up":
+    gpu, devices = gpu_selection(environment, cli, archive_only)
+    result.resolved.update(gpu_device=gpu, gpu_devices=devices)
+    if cli.get("gpu-device"):
+        result.environment["OCR_GPU_DEVICE"] = gpu
+    if cli.get("gpu-devices"):
+        result.environment["OCR_GPU_DEVICES"] = devices
+    if command == "up":
+        if archive_only:
             result.messages.append(
                 "Archive-only mode: vllm-paddleocr stays stopped, no GPU is "
                 "reserved and OCR inference is disabled; stored archives stay "
                 "readable."
             )
-    elif command in {"up", "config"}:
-        # One index from Docker/NVIDIA numbering; both GPU services reserve it.
-        gpu = cli.get("gpu-device", "") or environment.get("OCR_GPU_DEVICE", "") or "0"
-        if not re.fullmatch(r"0|[1-9][0-9]*", gpu):
-            raise ConfigurationError(
-                "--gpu-device and OCR_GPU_DEVICE must be one GPU index, such as 1."
+        elif devices:
+            result.environment["SDM_RUNTIME_ID"] = uuid4().hex
+            result.messages.append(
+                f"NVIDIA GPUs {devices} run independent model and OCR worker pairs."
             )
-        if cli.get("gpu-device"):
-            result.environment["OCR_GPU_DEVICE"] = gpu
-        result.resolved["gpu_device"] = gpu
-        if command == "up":
+        else:
+            if (
+                environment.get("OCR_TUNING_OBJECTIVE", "").strip().lower()
+                == "throughput"
+            ):
+                result.environment["SDM_RUNTIME_ID"] = uuid4().hex
             result.messages.append(f"NVIDIA GPU {gpu} runs vllm-paddleocr and ocr-api.")
-    elif cli.get("gpu-device"):
-        raise ConfigurationError("--gpu-device supports up and config only.")
 
     base = ["docker", "compose"]
     if cli.get("project-name"):
@@ -190,6 +240,10 @@ def build_plan(environment: Mapping[str, str], cli: Mapping[str, str]) -> Plan:
     base += ["--file", compose_file]
     if archive_only:
         base += ["--file", sibling(compose_file, ARCHIVE_ONLY_OVERLAY)]
+    elif devices and command in {"up", "config", "verify", "restart"}:
+        overlay = cli.get("gpu-overlay") or sibling(compose_file, "compose.gpu.yml")
+        base += ["--file", overlay]
+        result.resolved["gpu_overlay"] = overlay
     base += ["--env-file", cli.get("env-file", ".env")]
     if storage:
         base += ["--profile", "storage"]
@@ -206,7 +260,12 @@ def build_plan(environment: Mapping[str, str], cli: Mapping[str, str]) -> Plan:
         )
     infrastructure = ["seaweedfs", "storage-gateway"] if storage else []
     model = [] if archive_only else ["vllm-paddleocr"]
-    running = [*model, *infrastructure, *built]
+    workers = []
+    if "gpu_overlay" in result.resolved:
+        indices = devices.split(",")
+        model = [f"vllm-paddleocr-g{i}" for i in indices]
+        workers = [f"ocr-worker-g{i}" for i in indices]
+    running = [*model, *workers, *infrastructure, *built]
 
     def step(description: str, *arguments: str) -> None:
         result.steps.append(Step([*base, *arguments], description))
@@ -221,7 +280,7 @@ def build_plan(environment: Mapping[str, str], cli: Mapping[str, str]) -> Plan:
         step(
             "build application images before changing running containers",
             "build",
-            *(["vllm-paddleocr"] if build_model else []),
+            *(model[:1] if build_model else []),
             *built,
         )
     if command == "up":
@@ -244,7 +303,9 @@ def build_plan(environment: Mapping[str, str], cli: Mapping[str, str]) -> Plan:
                 "vllm-paddleocr",
             )
         else:
-            start("start vLLM and wait for model readiness", ["vllm-paddleocr"], True)
+            start("start vLLM and wait for model readiness", model, True)
+            if workers:
+                start("wait for every GPU worker to finish calibration", workers, True)
         if storage:
             # Provisioning must finish before the first API write to the archive.
             # A failed run aborts execution; it is never hidden by detached up.
@@ -358,6 +419,8 @@ def describe_endpoints(
         endpoint("OCR Swagger", "OCR_SERVER_PORT", 8020, "/docs", "public")
     if archive_only:
         plan.summary.append("  vLLM API / Swagger: not started (archive-only).")
+    elif plan.resolved.get("gpu_devices"):
+        plan.summary.append("  vLLM model servers: private GPU networks only.")
     else:
         endpoint(
             "vLLM API / Swagger",

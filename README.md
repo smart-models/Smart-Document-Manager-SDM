@@ -26,11 +26,9 @@ of text with the table flattened into it — and running it should cost you one
 command rather than a per-page bill.
 
 **Running well on consumer-grade hardware is a design constraint, not a side
-effect.** The model is small on purpose — a 0.9B-class VL model, not a 7B one
-— and only one service in the stack loads it at all. A pre-start autotuner
-then fingerprints the GPU it actually finds and calibrates concurrency and
-thread counts against a bundled corpus, so the stack tunes itself to your
-hardware instead of assuming a datacenter.
+effect.** Each selected NVIDIA GPU runs one copy of the 0.9B-class VL model
+in vLLM. By default the stack uses GPU 0. A pre-start autotuner checks the
+device and calibrates concurrency and thread counts on a bundled corpus.
 
 **Your documents stay on your machine — that is the reason this project
 exists.** No page is ever sent to a hosted AI API, the way OCR features are
@@ -97,20 +95,27 @@ make a cloud-hosted agent private.
 
 ## 🚀 How do I start?
 
-Three things first: Docker with Compose 2.24.4 or newer and Python 3.11 or
-newer on PATH; an NVIDIA GPU that Docker can see — NVIDIA Container Toolkit
-on Linux, Docker Desktop with the WSL 2 backend on Windows; and an `.env`
-copied from `.env.example` with its tokens filled in. Then one command:
+Install Docker with Compose 2.24.4 or newer and Python 3.11 or newer on PATH.
+Make your NVIDIA GPU visible to Docker using NVIDIA Container Toolkit on
+Linux or Docker Desktop with the WSL 2 backend on Windows. vLLM requires
+compute capability 7.5 or higher. Check Paddle layout support for your GPU
+as well. Copy `.env.example` to `.env`, fill in the tokens and run the
+command for your platform.
 
     pwsh stack.ps1 up -Wait     # Windows (PowerShell)
     bash stack.sh up --wait     # Linux / macOS
 
 The launcher verifies the tokens, builds the images, starts the model server,
 waits for it, lets the API calibrate itself against your GPU, then starts
-MCP. The first run downloads the model and runs the full calibration, so it
-is a good deal slower than every run after. When it finishes, the API answers
+MCP. The first run downloads the model and, by default, runs a quick
+calibration with the balanced objective. When it finishes, the API answers
 on `http://127.0.0.1:8020` with the web console already on it, and the MCP
 endpoint on `http://127.0.0.1:8021/mcp`.
+
+Use [GPU selection](scripts/README.md#gpu-selection) to choose one device or
+try the experimental multi-GPU mode. It processes independent documents in
+parallel. Each document stays on one worker and each GPU must fit its own
+model. The group needs a separate internal credential.
 
 `down` stops it again, `logs` follows it, `status` shows what is running —
 [`cli.html`](guide/cli.html) covers the rest.

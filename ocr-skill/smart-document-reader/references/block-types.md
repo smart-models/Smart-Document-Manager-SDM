@@ -48,20 +48,20 @@ Neither sets a page `error`; no block and no chunk is marked.
   way about half of the page's text is absent from `blocks` and `markdown`; a
   dense page of many small blocks can score low and be complete. Say the page
   may be incomplete and suggest a check against the source; never guess the text.
-- `table_suspect`: the `table` or `content` block `details.block_id` was read in a
-  loop. `details.reason`: `low_density` (far too little text for the block's
-  size), `cut_repetition` (the text stops where a runaway dot leader was cut),
-  `repeated_rows` (rows repeated to the end). `details.reread` says what became
-  of it:
+- `table_suspect` identifies a `table` or `content` block by `details.block_id`.
+  The possible values of `details.reason` are `low_density` (little text for
+  the block's size), `cut_repetition` (truncated dot leader), `repeated_rows`
+  (rows repeated to the end) and `footnote_overlap` (a final row may repeat
+  the note below it). Check `details.reread` for the outcome.
   - `kept`: a second reading replaced the first; `content` is the second one and
     the warning is only `info`. It passed the same checks, so it is usually
     whole, not surely: say the table was read twice, do not call it verified.
-  - `rejected`: a second reading was made and was no better; `content` is the
-    first, incomplete one.
-  - `skipped`: no second reading was applied (no time left, or the reading
-    failed); `content` is incomplete.
-  - `off`: the server does not read twice (`OCR_TABLE_REREAD=false`); `content`
-    is incomplete.
+  - `rejected` means the second reading failed the checks.
+  - `skipped` means time ran out or the reading failed.
+  - `off` means the server skipped the second reading (`OCR_TABLE_REREAD=false`).
+
+  Unless the reading was `kept`, the original text may be incomplete or
+  double count a footnote. Check the source before using those values.
 
 In `json_rag.json` the chunks are the same with and without these warnings.
 `metadata.warnings` holds the codes, `metadata.low_layout_confidence_pages` and

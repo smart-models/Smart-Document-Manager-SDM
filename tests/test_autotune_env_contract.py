@@ -125,7 +125,7 @@ async def test_measurement_uses_effective_pdf_and_timeout_settings(monkeypatch):
                 page.close()
             return [{"markdown": "expected"}]
 
-    monkeypatch.setattr("ocrserver.pdf_utils.rasterize_pdf", rasterize)
+    monkeypatch.setattr("ocrserver.pdf_utils.rasterize_pdf_bgr", rasterize)
     monkeypatch.setattr(autotune_entrypoint, "_fetch_vllm_metrics", fetch)
     monkeypatch.setattr(autotune_entrypoint, "_monitor_vllm_metrics", monitor)
     settings = Settings(
@@ -165,7 +165,11 @@ async def test_calibration_reads_pdf_tables_again_as_parse_does(
     """
     from PIL import Image
 
+    from ocrserver.metrics import GPU_PIPELINE_SECONDS
+
     rereads = []
+    timer = GPU_PIPELINE_SECONDS.labels(phase="reread")
+    timer.observe(2.0)  # Previous candidate, outside the measurement.
 
     async def fetch(_url):
         return {"kv_cache_pct": 0.1, "preemption_total": 0}
@@ -177,18 +181,20 @@ async def test_calibration_reads_pdf_tables_again_as_parse_does(
     class Pipeline:
         async def parse_document(self, pages, *args, reread=False, **kwargs):
             rereads.append(reread)
+            if reread:
+                timer.observe(0.25)
             for page in pages:
                 page.close()
             return [{"markdown": "expected"}]
 
     monkeypatch.setattr(
-        "ocrserver.pdf_utils.rasterize_pdf",
+        "ocrserver.pdf_utils.rasterize_pdf_bgr",
         lambda raw, **kwargs: [Image.new("RGB", (1, 1))],
     )
     monkeypatch.setattr(autotune_entrypoint, "_fetch_vllm_metrics", fetch)
     monkeypatch.setattr(autotune_entrypoint, "_monitor_vllm_metrics", monitor)
     settings = Settings(table_reread=table_reread)
-    await autotune_entrypoint._measure_workload(
+    result = await autotune_entrypoint._measure_workload(
         Pipeline(),
         {"vl_lanes": 2},
         [("pdf", b"pdf", "expected")],
@@ -196,6 +202,7 @@ async def test_calibration_reads_pdf_tables_again_as_parse_does(
         settings,
     )
     assert rereads == [table_reread]
+    assert result["reread_seconds"] == pytest.approx([0.25 if table_reread else 0.0])
 
 
 @pytest.mark.asyncio
@@ -400,7 +407,7 @@ async def test_calibration_uses_the_served_policy(monkeypatch):
         return {"peak_kv_cache_pct": 0.1, "preemption_total": 0, "samples": 1}
 
     monkeypatch.setattr(
-        "ocrserver.pdf_utils.rasterize_pdf",
+        "ocrserver.pdf_utils.rasterize_pdf_bgr",
         lambda raw, **kwargs: [np.zeros((4, 4, 3), dtype=np.uint8)],
     )
     monkeypatch.setattr(autotune_entrypoint, "_fetch_vllm_metrics", fetch)
@@ -445,3 +452,93 @@ def test_fingerprint_reuses_one_table_reread_setting_and_invalidates_another(
     assert build_fingerprint(None, on) != build_fingerprint(
         None, {"OCR_TABLE_REREAD": "false"}
     )
+
+
+def test_verified_engine_cap_and_fallback(tmp_path, monkeypatch):
+    from ocrserver.config import load_settings
+    from ocrserver.autotune.tiers import DEFAULT_MODEL_REPO, DEFAULT_MODEL_REVISION
+
+    path = tmp_path / "runtime.json"
+    env = {
+        "OCR_VLLM_HARDWARE_FILE": str(path),
+        "SDM_RUNTIME_ID": "current",
+        "OCR_VLLM_MAX_NUM_SEQS": "",
+    }
+    state = {
+        "schema_version": 2,
+        "runtime_id": "current",
+        "gpu": {
+            "uuid": "GPU-1",
+            "name": "card",
+            "vram_gb": 8,
+            "compute_capability": [8, 0],
+        },
+        "tier": {"max_num_seqs": 1},
+        "vllm_version": "0.32.0",
+        "model": DEFAULT_MODEL_REPO,
+        "command": [
+            "vllm",
+            "serve",
+            DEFAULT_MODEL_REPO,
+            "--revision",
+            DEFAULT_MODEL_REVISION,
+            "--max-num-seqs",
+            "1",
+        ],
+    }
+    path.write_text(json.dumps(state))
+    monkeypatch.setattr("subprocess.check_output", lambda *a, **k: "GPU-other")
+    with pytest.raises(ValueError, match="UUID"):
+        load_settings(dict(env, OCR_AUTOTUNE="off"), None)
+    monkeypatch.setattr("subprocess.check_output", lambda *a, **k: "GPU-1")
+    for action in ("disabled", "fallback", "reused"):
+        settings = load_settings(
+            dict(env, OCR_AUTOTUNE_ACTION=action),
+            {"decisions": {"vl_lanes": 8, "layout_threads": 4}},
+        )
+        assert (
+            settings.vl_lanes == settings.vl_max_num_seqs == 1
+            and settings.layout_threads is None
+        )
+    for key in ("OCR_VL_LANES", "OCR_VLLM_MAX_NUM_SEQS"):
+        with pytest.raises(ValueError):
+            load_settings({**env, key: "8"}, None)
+    fp = build_fingerprint(None, env)
+    result = run(AutotuneConfig(mode="full"), fp, env, measure_fn=None)
+    assert result["decisions"]["vl_lanes"] == 1
+    for delta in (
+        {"runtime_id": "other"},
+        {"model": "other"},
+        {"command": []},
+        {"tier": {"max_num_seqs": 2}},
+    ):
+        path.write_text(json.dumps({**state, **delta}))
+        with pytest.raises(ValueError):
+            load_settings(env, None)
+    path.unlink()
+    with pytest.raises(ValueError):
+        load_settings(env, None)
+    assert load_settings({}, None).vl_max_num_seqs == 16
+
+
+def test_live_objective_argument():
+    from scripts.verify_autotune_live import parse_args
+
+    base = ["--output", "trial.json", "--mode", "full"]
+    assert parse_args(base).objective == "balanced"
+    assert parse_args(base + ["--objective", "throughput"]).objective == "throughput"
+    with pytest.raises(SystemExit):
+        parse_args(base + ["--objective", "wrong"])
+
+
+def test_one_sequence_failure_is_bounded():
+    def failed(candidate, items):
+        raise RuntimeError("no measurement")
+
+    result = run(
+        AutotuneConfig(mode="full"),
+        {"layout_device_type": "gpu", "resolved_seq_limit": 1},
+        {"OCR_VLLM_MAX_NUM_SEQS": "1"},
+        measure_fn=failed,
+    )
+    assert result["action"] == "fallback" and result["decisions"]["vl_lanes"] == 1

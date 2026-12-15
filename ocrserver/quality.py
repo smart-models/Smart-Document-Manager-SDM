@@ -4,15 +4,17 @@ Pure rules over what PaddleOCR-VL returns: no model, no I/O. They mark a page
 whose layout boxes all scored low, and a table or list block that the reading
 model looped on until its token cap, which PaddleX then cuts to a stub.
 
-Every threshold but ``LAYOUT_SCORE_MIN`` was measured on 13,860 Federal
+The reading-loop thresholds were measured on 13,860 Federal
 Register pages parsed at 200 dpi (31 looping blocks, 66 healthy ones read
 again, 1,198 healthy stored ones). That evidence, with the scripts that
 reproduce each figure, is kept outside this repository in the 3S workspace:
 ``docs/benchmark-federal-register/ocr-diagnosis-2026-11-13/`` and its
 ``probe-2026-11-14/`` folder. ``LAYOUT_SCORE_MIN`` was measured again for
-PP-DocLayoutV4 on OmniDocBench; that record is the gitignored
+PP-DocLayoutV4 on OmniDocBench. That record is the gitignored
 ``docs/verification/paddleocr-vl-1.8/layout-scores.md``. They are constants,
-not settings, until a second corpus disagrees with them.
+not settings, until a second corpus disagrees with them. The separate
+footnote check addresses overlapping boxes observed on a native PDF and
+requires an independent reading before accepting a shorter table.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import re
 import statistics
 from collections import Counter
 from collections.abc import Iterable, Sequence
+from difflib import SequenceMatcher
 
 # Median score of the layout boxes under which a page loses text. Measured
 # again for PP-DocLayoutV4 (PaddleOCR-VL 1.8) on the 146 OmniDocBench tuning
@@ -49,6 +52,8 @@ REREAD_PIXELS = 2_007_040
 _ROW = re.compile(r"<tr[^>]*>(.*?)</tr>", re.DOTALL)
 _CELL = re.compile(r"<t[dh][^>]*>(.*?)</t[dh]>", re.DOTALL)
 _TAG = re.compile(r"<[^>]+>")
+# A structural comparison by cell index is safe only for a plain grid.
+_PLAIN_GRID = re.compile(r"<table>(?:<tr>(?:<td>[^<]*</td>)+</tr>)+</table>")
 # What PaddleX's cut leaves of a dot leader that never stopped: it removes the
 # repeated unit five times over, so at most four leader characters stay after
 # the label. A printed leader is longer, and a sentence ends without the space.
@@ -91,6 +96,88 @@ def _rows(content: str) -> list[list[str]]:
             for cells in (_CELL.findall(row) for row in _ROW.findall(content))
         ]
     return [[line.strip()] for line in content.splitlines() if line.strip()]
+
+
+def overlaps_footnote(
+    bbox: Sequence[float],
+    content: str,
+    note_bbox: Sequence[float],
+    note: str,
+) -> bool:
+    """Check whether a table's last row also appears as a separate note.
+
+    A short table can capture the top of a footnote in its crop, even below
+    the size threshold for reading loops. Only request a verification when
+    the adjacent note crosses the lower edge and repeats the numeric text.
+    """
+    if len(bbox) != 4 or len(note_bbox) != 4:
+        return False
+    left, top, right, bottom = bbox
+    x1, y1, x2, y2 = note_bbox
+    if not (top < y1 < bottom < y2 and max(left, x1) < min(right, x2)):
+        return False
+    if not _PLAIN_GRID.fullmatch(content):
+        return False
+    rows = _rows(content)
+    if len(rows) < 3 or len(rows[-1]) < 2:
+        return False
+    last = " ".join(rows[-1]).casefold()
+    note = html.unescape(_TAG.sub(" ", note)).casefold()
+    numbers = re.findall(r"\d+", last)
+    if len(numbers) < 2 or numbers != re.findall(r"\d+", note):
+        return False
+    # A partially visible line can corrupt most words while retaining their
+    # character order. The observed duplicate matched 76% of the note. Bound
+    # the quadratic comparison and never use similarity to edit a cell.
+    row_text, note_text = (
+        " ".join(re.findall(r"[^\W_]+", value)) for value in (last, note)
+    )
+    if max(len(row_text), len(note_text)) > 512:
+        return False
+    if min(sum(c.isalpha() for c in s) for s in (row_text, note_text)) < 24:
+        return False
+    return SequenceMatcher(None, row_text, note_text, autojunk=False).ratio() >= 0.70
+
+
+def needs_form_check(content: str) -> bool:
+    """Spot a numbered form whose reread may have lost the input column.
+
+    The line number is printed on both sides of the description. Seeing
+    several distinct numbers at both edges, without any form controls, is
+    a reason to check the crop, never a reason to synthesize blank cells.
+    """
+    if not _PLAIN_GRID.fullmatch(content):
+        return False
+    rows = _rows(content)
+    if len({len(row) for row in rows}) != 1:
+        return False
+    if any(ch in "☐☑☒" for ch in html.unescape(content)):
+        return False
+    numbers = {
+        row[0]
+        for row in rows
+        if len(row) >= 3 and row[0].isdecimal() and row[0] == row[-1]
+    }
+    return len(numbers) >= 2
+
+
+def restores_form_fields(current: str, candidate: str) -> bool:
+    """Accept only a blank trailing column and unchecked boxes over the same text."""
+    if not _PLAIN_GRID.fullmatch(candidate):
+        return False
+    before, after = _rows(current), _rows(candidate)
+    if len(before) != len(after) or "☐" not in html.unescape(candidate):
+        return False
+    for old, new in zip(before, after, strict=True):
+        if len(new) != len(old) + 1 or new[-1]:
+            return False
+        for left, right in zip(old, new[:-1], strict=True):
+            # HTML entities are already decoded by _rows. Retain punctuation,
+            # signs, digit groups and any indication of a selected option.
+            text = " ".join(right.replace("☐", " ").split())
+            if left.replace("’", "'") != text.replace("’", "'"):
+                return False
+    return True
 
 
 def _repeats(rows: list[list[str]]) -> bool:
@@ -167,4 +254,13 @@ def keeps_reread(
     """
     if suspect_reason(label, bbox, second, dpi) is not None:
         return False
+    if reason == "footnote_overlap":
+        # Never remove a row ourselves. An isolated reading must reproduce
+        # every other cell and its structure with just the final row absent.
+        return (
+            label == "table"
+            and _PLAIN_GRID.fullmatch(first) is not None
+            and _PLAIN_GRID.fullmatch(second) is not None
+            and first.rpartition("<tr>")[0] == second.removesuffix("</table>")
+        )
     return reason == "repeated_rows" or len(second) > len(first)

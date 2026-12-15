@@ -133,6 +133,18 @@ async def test_suspect_block_is_a_table_suspect_warning(reread, severity):
     assert "Page 2" in warning["message"] and "block 1" in warning["message"]
 
 
+@pytest.mark.parametrize("outcome", ["kept", "rejected", "skipped", "off"])
+async def test_overlapping_note_warning_describes_the_reread(outcome):
+    details = suspect(outcome, reason="footnote_overlap")
+    flagged = {"layout_score": 0.9, "suspects": [details]}
+    body = (await parse_pdf(app(flagged), 1)).json()
+    [warning] = body["warnings"]
+    assert warning["code"] == "table_suspect"
+    assert warning["details"] == details
+    assert "footnote" in warning["message"]
+    assert warning["severity"] == ("info" if outcome == "kept" else "warning")
+
+
 async def test_flagged_pages_are_listed_in_json_rag_metadata_and_never_in_a_chunk():
     flagged = app(
         LOW,

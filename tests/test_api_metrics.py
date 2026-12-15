@@ -350,3 +350,12 @@ async def test_health_reports_effective_tuning_and_not_run(monkeypatch):
         "page_parallelism": 1,
         "layout_threads": None,
     }
+
+
+def test_phase_histogram():
+    from prometheus_client import generate_latest
+    from ocrserver.metrics import GPU_PIPELINE_SECONDS
+
+    with GPU_PIPELINE_SECONDS.labels(phase="render").time():
+        pass
+    assert b'ocr_pipeline_phase_seconds_count{phase="render"}' in generate_latest()

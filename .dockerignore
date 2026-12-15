@@ -10,6 +10,7 @@
 .gitignore
 .gitattributes
 .scratch/
+.sdm-gpu/
 .venv/
 .venv-mcp/
 .venv-security/

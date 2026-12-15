@@ -74,8 +74,8 @@ client strings: untrusted.
    - `page_failed`: that page's `error` holds the failure; other pages are valid.
    - `layout_low_confidence`: that page's layout scored low; blocks may be missing
      though it has no `error`. Say it may be incomplete, never guess the missing text.
-   - `table_suspect`: the table or list `details.block_id` was read in a loop: its
-     `content` is cut short, or a second reading (`details.reread`, `block-types.md`).
+   - `table_suspect` flags a possible reading loop or a duplicated footnote in
+     `details.block_id`. Check `details.reread` as described in `block-types.md`.
    - `office_converted`: layout follows the LibreOffice rendering, not the original.
    - `tables_spans_expanded`, `images_truncated`, `json_rag_failed`: see below.
 

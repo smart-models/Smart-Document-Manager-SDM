@@ -22,13 +22,21 @@ from ocrserver.autotune.tiers import detect_gpu
 from ocrserver.config import load_settings
 
 
-def main() -> int:
-    """Measure a live calibration sweep using a temporary, inactive profile."""
+def parse_args(argv=None):
+    """Validate the calibration objective before connecting to the runtime."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("quick", "full"), required=True)
     parser.add_argument("--max-seconds", type=int, default=1200)
     parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
+    parser.add_argument(
+        "--objective", choices=("balanced", "throughput", "latency"), default="balanced"
+    )
+    return parser.parse_args(argv)
+
+
+def main() -> int:
+    """Measure a live calibration sweep using a temporary, inactive profile."""
+    args = parse_args()
     logging.basicConfig(level=logging.INFO)
     values = dict(os.environ)
     settings = load_settings(values, None)
@@ -36,7 +44,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="ocr-autotune-verification-") as temporary:
         config = AutotuneConfig(
             mode=args.mode,
-            objective="balanced",
+            objective=args.objective,
             profile_path=str(Path(temporary) / "profile.json"),
             max_seconds=args.max_seconds,
             force=True,

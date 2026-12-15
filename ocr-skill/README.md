@@ -58,6 +58,9 @@ neither skill text nor tool arguments.
 
 ## Behaviour contracts
 
+- The manager checks inference readiness with `ocr_check_health`. For GPU
+  groups it uses `ocr_get_stats` to distinguish full and reduced capacity.
+  The launcher selects devices. The reader works from existing results.
 - Every inference, chunk creation, refinement and deletion is preceded by the
   parameters shown with their console defaults and the user's yes; chunk creation
   is opt-in and uses a confirmed `options.max_tokens` budget (512 proposed).

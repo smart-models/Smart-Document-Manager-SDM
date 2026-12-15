@@ -49,7 +49,8 @@ are MCP calls (`name` plus `arguments`) with concrete values.
    (timeout, still HTTP 200), `page_failed`, kept HTML tables;
    `layout_low_confidence` and `table_suspect` name a page that has no error
    and may still miss text (`reread` `kept`: a second reading replaced the
-   block, usually whole).
+   block, usually whole). For `footnote_overlap`, compare the final row
+   with the separate footnote to avoid counting it twice.
    Check page `width`/`height` before using `bbox`.
 6. Report content with page references. Preserve merged cells and do not fill in
    missing text. More pages need an explicit new run from page 1.
@@ -134,8 +135,11 @@ are MCP calls (`name` plus `arguments`) with concrete values.
 ```
 
 1. Start from the `ocr_diagnose` prompt with the observed symptom.
-2. Call `ocr_check_health`, then `ocr_get_stats`. Read `ocr://metrics` only when
-   counters are needed, and report them as snapshots.
+2. Call `ocr_check_health`, then `ocr_get_stats`. For `per_worker`, compare
+   `gpu_workers_ready` with `gpu_workers_total`. A healthy group may be
+   running at reduced capacity. Busy workers can still be ready. If degraded,
+   wait for readiness even when `vllm=reachable`. Read `ocr://metrics` only
+   when counters are needed and report them as snapshots.
 3. Act on the code: fix input for 400/422, ask an operator for 401/403, shrink
    input for 413, wait for capacity or readiness for 429/503. A 503
    `ocr_disabled_archive_only`, or `mode="archive_only"` in health, is not an

@@ -943,6 +943,7 @@
         <span class="eyebrow">HTTP 422 · budget conflict</span>
         <h3>An actionable refusal</h3>
         <p>Missing <code>options.max_tokens</code>, <code>overlap_tokens</code> ≥ <code>max_tokens</code>, or a protected unit that cannot fit in strict mode all return structured 422s. The answer is a bigger budget or an explicit policy change — never an automatic retry. Other 422 codes: <code>incomplete_ocr</code>, <code>tokenizer_mismatch</code>, <code>protected_block_exceeds_budget</code>; expect 413 for input/output limits, 503 with <code>Retry-After</code> for capacity or an unloadable tokenizer, and 504 for the chunk deadline.</p>
+        <p>Before indexing, check the parse warnings or <code>json_rag</code> metadata fields <code>low_layout_confidence_pages</code> and <code>suspect_table_pages</code>. Review those pages for missing text or repeated footnotes. Individual chunks carry no such flag.</p>
         <div class="concept-example"><strong>Fail closed</strong> — no partial chunk lists.</div>
       </article>
       <article>

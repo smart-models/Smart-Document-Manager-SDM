@@ -25,6 +25,7 @@ class BlockPipeline(FakePipeline):
         timeout,
         *,
         close_images=False,
+        encode_images=True,
         dpi=None,
         reread=False,
     ):

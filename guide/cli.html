@@ -405,7 +405,7 @@
       <article class="card">
         <span class="eyebrow">The GPU</span>
         <h3>NVIDIA, visible to Docker.</h3>
-        <p>The model server runs on compatible NVIDIA hardware with a GPU-capable Docker runtime. There is no CPU-only stack mode — the model server and API entrypoints tier and budget from the hardware they find. With several GPUs the stack uses GPU 0; pick another with <code>-GpuDevice 1</code> / <code>--gpu-device 1</code>.</p>
+        <p>The model server runs on compatible NVIDIA hardware with a GPU-capable Docker runtime. There is no CPU-only stack mode — the model server and API entrypoints tier and budget from the hardware they find. The default is GPU 0. Pick another with <code>-GpuDevice 1</code> / <code>--gpu-device 1</code>.</p>
         <a class="card-link" href="../vllm/README.md">GPU tiering reference ↗</a>
       </article>
     </div>
@@ -895,7 +895,7 @@ bash stack.sh up --wait</code></pre>
     <details id="archive-only">
       <summary>Consult archives without a GPU (archive-only)</summary>
       <div class="detail-body">
-        <p>The overlay <code>compose.archive-only.yml</code> is merged after <code>compose.yml</code>: <code>vllm-paddleocr</code> leaves the resolved model, <code>ocr-api</code> loses its vLLM dependency and GPU reservation and receives <code>OCR_ARCHIVE_ONLY=true</code>. <code>build</code> and <code>pull</code> skip the model server too, <code>restart</code> leaves it alone and never changes mode (switch with <code>up</code>), <code>config</code> renders the merged shape, <code>urls</code> names the mode and <code>verify</code> always checks both shapes. It requires <code>OCR_STORAGE_ENABLED</code>, <code>OCR_STORAGE_BROWSER_ENABLED</code> and archives from earlier OCR runs; <code>-GpuDevice</code> / <code>--gpu-device</code> is refused together with it and <code>OCR_GPU_DEVICE</code> in <code>.env</code> is ignored for that run. Switching either way deletes no archive, volume or model cache.</p>
+        <p>The overlay <code>compose.archive-only.yml</code> is merged after <code>compose.yml</code>: <code>vllm-paddleocr</code> leaves the resolved model, <code>ocr-api</code> loses its vLLM dependency and GPU reservation and receives <code>OCR_ARCHIVE_ONLY=true</code>. <code>build</code> and <code>pull</code> skip the model server too, <code>restart</code> leaves it alone and never changes mode (switch with <code>up</code>), <code>config</code> renders the merged shape, <code>urls</code> names the mode and <code>verify</code> always checks both shapes. It requires <code>OCR_STORAGE_ENABLED</code>, <code>OCR_STORAGE_BROWSER_ENABLED</code> and archives from earlier OCR runs; <code>-GpuDevice</code> / <code>--gpu-device</code> and the group flags are refused together with it. Both GPU selectors in <code>.env</code> are ignored for that run. Switching either way deletes no archive, volume or model cache.</p>
         <div class="command-pair">
           <p class="code-caption">Run from the repository root</p>
           <div data-shell="windows">
@@ -917,6 +917,7 @@ bash stack.sh up --wait</code></pre>
       <div class="detail-body">
         <p>Leave the GPU override settings empty: the model server and API entrypoints fingerprint your hardware and choose the tier and budgets automatically. Fill them only with a measured reason — a wrong budget is a new problem, not a tuning fix.</p>
         <p>Choosing the card is not a budget override. <code>OCR_GPU_DEVICE</code> in <code>.env</code>, or <code>-GpuDevice</code> / <code>--gpu-device</code> for one run, sets the Docker/NVIDIA index (usually the <code>nvidia-smi</code> order) of the single GPU that <code>vllm-paddleocr</code> and the <code>smart-document-manager</code> container share. Apply a change with <code>up</code>, not <code>restart</code>; a different GPU model triggers a new calibration.</p>
+        <p><strong>Experimental parallel inference.</strong> Set <code>OCR_GPU_INTERNAL_SECRET_FILE</code> to a protected file outside the repository with a dedicated ASCII token. Each GPU must fit its own model. The group processes separate documents in parallel. Preview the group with <code>pwsh stack.ps1 up -GpuDevices '0,2' -DryRun</code> or <code>bash stack.sh up --gpu-devices 0,2 --dry-run</code>. The list works on <code>up</code>, <code>config</code> and <code>verify</code>. To persist it, set <code>OCR_GPU_DEVICES=0,2</code> and leave <code>OCR_GPU_DEVICE</code> empty. CLI selection takes precedence over process variables, then file settings. Apply changes with <code>up</code> after draining active requests.</p>
         <p>A custom <code>OCR_VLLM_IMAGE</code> is preserved: launchers skip its build and <code>pull</code> fetches it from its registry. Use the launchers rather than <code>docker compose up --build</code>, which would overwrite the local custom tag.</p>
       </div>
     </details>

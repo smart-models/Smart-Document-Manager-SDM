@@ -5,6 +5,47 @@ from __future__ import annotations
 import math
 import statistics
 from dataclasses import dataclass
+from html.parser import HTMLParser
+
+
+class _TableStructure(HTMLParser):
+    """Track cells and form controls without expanding spans or retaining text."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.depth = 0
+        self.parts: list[tuple] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "table":
+            self.depth += 1
+            self.parts.append((tag,))
+        elif self.depth and tag == "tr":
+            self.parts.append((tag,))
+        elif self.depth and tag in {"td", "th"}:
+            attributes = dict(attrs)
+            self.parts.append(
+                (tag, attributes.get("rowspan", "1"), attributes.get("colspan", "1"))
+            )
+
+    def handle_endtag(self, tag):
+        if tag == "table" and self.depth:
+            self.depth -= 1
+            self.parts.append(("/table",))
+
+    def handle_data(self, data):
+        if self.depth:
+            self.parts.extend((ch,) for ch in data if ch in "☐☑☒")
+
+
+def table_signature(markdown: str) -> tuple:
+    """Keep structural differences separate from normalized character error."""
+    if "<table" not in markdown.lower():
+        return ()
+    parser = _TableStructure()
+    parser.feed(markdown)
+    parser.close()
+    return tuple(parser.parts)
 
 
 @dataclass(frozen=True)
@@ -126,6 +167,12 @@ def output_equivalence_gate(
         not isinstance(value, str) for value in candidate_outputs + baseline_outputs
     ):
         return GateResult(False, "output samples must be strings")
+    # A single changed digit in a long form can pass the document CER threshold.
+    for reference, candidate in zip(baseline_outputs, candidate_outputs):
+        if reference != candidate and list(filter(str.isdigit, reference)) != list(
+            filter(str.isdigit, candidate)
+        ):
+            return GateResult(False, "OCR digits differ from baseline")
     differences = [
         cer(reference, candidate)
         for reference, candidate in zip(baseline_outputs, candidate_outputs)

@@ -17,6 +17,7 @@ from PIL import Image
 from ocrserver import layout_filter, quality
 from ocrserver.config import Settings
 from ocrserver.element_ocr import check_pixel_limit, strip_text_markers, upright_rgb
+from ocrserver.metrics import GPU_PIPELINE_SECONDS
 from ocrserver.page_geometry import region_crop
 from ocrserver.schemas import PIPELINE_VERSION, Block
 
@@ -27,6 +28,24 @@ logger = logging.getLogger(__name__)
 # the caller time to collect them. A second reading that loops again runs to
 # the token cap: 25 s on the 8 GB card it was measured on.
 REREAD_SECONDS = 60.0
+
+
+def _read_crop(
+    pipeline: Any, crop: np.ndarray, label: str, options: dict[str, int]
+) -> str:
+    """Read an already oriented region without layout or length-inflating markers."""
+    results = list(
+        pipeline.predict(
+            crop,
+            temperature=0.0,
+            use_layout_detection=False,
+            prompt_label="table" if label == "table" else "ocr",
+            **options,
+        )
+    )
+    data = results[0].json
+    data = data.get("res", data)
+    return strip_text_markers(data["parsing_res_list"][0].get("block_content") or "")
 
 
 def to_bgr_ndarray(image: bytes | Image.Image | np.ndarray) -> np.ndarray:
@@ -291,6 +310,11 @@ class PipelineBackend:
             raise
         return task
 
+    async def wait_idle(self) -> None:
+        """Wait for admitted native work without closing future admission."""
+        if self._workers:
+            await asyncio.wait(tuple(self._workers))
+
     async def aclose(self, timeout: float) -> bool:
         """Stop admission; return whether native workers drained within timeout."""
         self._closing = True
@@ -346,7 +370,9 @@ class PipelineBackend:
         return self._pipeline
 
     @staticmethod
-    def _extract_result(res: Any, dpi: int | None = None) -> dict:
+    def _extract_result(
+        res: Any, dpi: int | None = None, *, encode_images: bool = True
+    ) -> dict:
         """Turn a PaddleX page result into the page dict the API works with.
 
         ``quality`` carries what ocrserver.quality finds: the median score of
@@ -361,7 +387,8 @@ class PipelineBackend:
             markdown = strip_text_markers(
                 markdown_result.get("markdown_texts", "") or ""
             )
-            markdown_images = markdown_result.get("markdown_images", {}) or {}
+            if encode_images:
+                markdown_images = markdown_result.get("markdown_images", {}) or {}
         else:
             markdown = strip_text_markers(str(markdown_result))
         raw_json = getattr(res, "json", {}) or {}
@@ -377,6 +404,12 @@ class PipelineBackend:
         suspects = []
         for position, block in enumerate(blocks):
             reason = quality.suspect_reason(block.type, block.bbox, block.content, dpi)
+            if not reason and block.type == "table" and position + 1 < len(blocks):
+                note = blocks[position + 1]
+                if note.type == "vision_footnote" and quality.overlaps_footnote(
+                    block.bbox, block.content, note.bbox, note.content
+                ):
+                    reason = "footnote_overlap"
             if reason:
                 suspects.append(
                     {
@@ -411,8 +444,10 @@ class PipelineBackend:
         page: dict,
         dpi: int | None,
         wanted: Callable[[], bool],
+        save_recovery: Callable[[dict], None],
+        encode_images: bool = True,
     ) -> dict:
-        """Read a page's suspect blocks once more; return the page to deliver.
+        """Recover suspect blocks, checking ambiguous numbered forms in isolation.
 
         Runs after the stream ended, under the predict lock: only then is a
         second predict safe. Each crop is read without layout detection, at the
@@ -429,6 +464,15 @@ class PipelineBackend:
             for position, block in enumerate(page["blocks"])
         }
         suspects = [dict(suspect) for suspect in page["quality"]["suspects"]]
+
+        def recovered_page() -> dict:
+            result = self._extract_result(res, dpi, encode_images=encode_images)
+            result["quality"] = {
+                **page["quality"],
+                "suspects": [dict(s) for s in suspects],
+            }
+            return result
+
         kept = False
         for suspect in suspects:
             if not wanted():
@@ -443,37 +487,56 @@ class PipelineBackend:
                 crop = region_crop(array, block, page.get("geometry"))
                 if not crop.size:
                     continue
-                results = list(
-                    pipeline.predict(
-                        crop,
-                        temperature=0.0,
-                        use_layout_detection=False,
-                        prompt_label="table" if block.type == "table" else "ocr",
-                        **quality.reread_options(crop.shape[1], crop.shape[0]),
-                    )
+                options = (
+                    {"max_pixels": quality.READ_MAX_PIXELS}
+                    if suspect["reason"] == "footnote_overlap"
+                    else quality.reread_options(crop.shape[1], crop.shape[0])
                 )
-                data = results[0].json
-                data = data.get("res", data)
-                # Judged and stored without PaddleOCR-VL 1.8's text markers:
-                # they would lengthen the reading and pass the density rule.
-                second = strip_text_markers(
-                    data["parsing_res_list"][0].get("block_content") or ""
-                )
+                second = _read_crop(pipeline, crop, block.type, options)
             except Exception as exc:  # noqa: BLE001 - the first reading stays
                 logger.warning(
                     "second reading of a block failed: %s", type(exc).__name__
                 )
                 continue
-            if quality.keeps_reread(
+            if not quality.keeps_reread(
                 suspect["reason"], block.content, second, block.type, block.bbox, dpi
             ):
-                res["parsing_res_list"][position].content = second
-                suspect["reread"] = "kept"
-                kept = True
-            else:
                 suspect["reread"] = "rejected"
+                continue
+            target = res["parsing_res_list"][position]
+            target.content = second
+            suspect["reread"] = "kept"
+            kept = True
+            if (
+                block.type == "table"
+                and suspect["reason"] == "cut_repetition"
+                and quality.needs_form_check(second)
+            ):
+                # The timer can release the page during the optional check.
+                # Preserve the successful reread even if that check stalls.
+                save_recovery(recovered_page())
+                if not wanted():
+                    break
+                try:
+                    options = {"max_pixels": quality.READ_MAX_PIXELS}
+                    check = _read_crop(pipeline, crop, block.type, options)
+                    if not quality.restores_form_fields(second, check):
+                        continue
+                    if quality.keeps_reread(
+                        suspect["reason"],
+                        block.content,
+                        check,
+                        block.type,
+                        block.bbox,
+                        dpi,
+                    ):
+                        target.content = check
+                except Exception as exc:  # noqa: BLE001 - keep the accepted reread
+                    logger.warning("form verification failed: %s", type(exc).__name__)
         # PaddleX rebuilds JSON and Markdown from its blocks on every access.
-        result = self._extract_result(res, dpi) if kept else dict(page)
+        if kept:
+            return recovered_page()
+        result = dict(page)
         result["quality"] = {**page["quality"], "suspects": suspects}
         return result
 
@@ -488,6 +551,7 @@ class PipelineBackend:
         on_page: Callable[[dict], None] | None = None,
         dpi: int | None = None,
         reread: bool = False,
+        encode_images: bool = True,
     ) -> list[dict]:
         """Run the pipeline on all pages with ONE streaming predict call.
 
@@ -511,13 +575,13 @@ class PipelineBackend:
 
         Each page also carries "quality" (see _extract_result); dpi, the
         resolution the pages were rendered at, scales its thresholds. With
-        reread=True (the API passes OCR_TABLE_REREAD; calibration never asks)
+        reread=True (the API and PDF calibration pass OCR_TABLE_REREAD)
         a page holding a suspect table or list block is
         kept back, together with the pages after it, until the stream ends;
-        its suspect blocks are then read once more (_second_look) and the
+        its suspect blocks are then recovered (_second_look) and the
         pages are delivered in order. That lasts only while more than
         REREAD_SECONDS of the budget above are left: at that point a timer
-        delivers every waiting page with its first reading, a second reading
+        delivers the latest complete reading of every waiting page. Work
         still running is dropped, and nothing more is kept back. So a waiting
         page is never lost to the second look, and a budget of REREAD_SECONDS
         or less means no second reading at all. A document with no suspect
@@ -550,6 +614,13 @@ class PipelineBackend:
         guard = threading.Lock()
         holding = threading.Event()
 
+        def save_recovery(recovered: dict) -> None:
+            # Only the worker handling the head of the queue can publish here.
+            with guard:
+                if held:
+                    index, res, _ = held[0]
+                    held[0] = (index, res, recovered)
+
         def release() -> None:
             with guard:
                 holding.clear()
@@ -566,7 +637,8 @@ class PipelineBackend:
                     pipeline = self._ensure_pipeline()
                     if abandoned.is_set():
                         return
-                    arrays = [to_bgr_ndarray(img) for img in images]
+                    with GPU_PIPELINE_SECONDS.labels(phase="prepare_bgr").time():
+                        arrays = [to_bgr_ndarray(img) for img in images]
                     if abandoned.is_set():
                         return
                     iterate = (
@@ -595,7 +667,10 @@ class PipelineBackend:
                                 # A departed caller: stop instead of running
                                 # layout and VL for the rest of the block.
                                 break
-                            page = self._extract_result(res, dpi)
+                            with GPU_PIPELINE_SECONDS.labels(phase="extract").time():
+                                page = self._extract_result(
+                                    res, dpi, encode_images=encode_images
+                                )
                             suspects = page["quality"]["suspects"]
                             for suspect in suspects:
                                 suspect["reread"] = "skipped" if reread else "off"
@@ -622,29 +697,33 @@ class PipelineBackend:
                             if not held:
                                 break
                             index, res, page = held[0]
-                        result = page
+                        result = None
                         if res is not None:
                             try:
-                                result = self._second_look(
-                                    pipeline,
-                                    arrays[index],
-                                    res,
-                                    page,
-                                    dpi,
-                                    lambda: holding.is_set() and not abandoned.is_set(),
-                                )
+                                with GPU_PIPELINE_SECONDS.labels(phase="reread").time():
+                                    result = self._second_look(
+                                        pipeline,
+                                        arrays[index],
+                                        res,
+                                        page,
+                                        dpi,
+                                        lambda: (
+                                            holding.is_set() and not abandoned.is_set()
+                                        ),
+                                        save_recovery,
+                                        encode_images=encode_images,
+                                    )
                             except Exception as exc:  # noqa: BLE001 - first reading stays
                                 logger.warning(
                                     "second look at a page failed: %s",
                                     type(exc).__name__,
                                 )
                         with guard:
-                            if not held or held[0][2] is not page:
-                                # Released meanwhile: the first readings went
-                                # out, and this second reading came too late.
+                            if not held:
+                                # The timer already delivered the waiting pages.
                                 break
-                            held.pop(0)
-                            emit("page", result)
+                            _, _, saved = held.pop(0)
+                            emit("page", result if result is not None else saved)
             except Exception as exc:  # noqa: BLE001 — forwarded to the caller
                 emit("error", exc)
             finally:

@@ -24,6 +24,30 @@ def _env_str(env: Mapping[str, str], key: str) -> str | None:
     return value if value.strip() else None
 
 
+def coordinator_devices(env: Mapping[str, str]) -> dict[int, str]:
+    """Bind the managed coordinator to the selected host indices and UUIDs."""
+    raw = env.get("OCR_GPU_DEVICES", "")
+    if not raw or env.get("OCR_ARCHIVE_ONLY", "").lower().strip() in {
+        "1",
+        "true",
+        "on",
+        "yes",
+    }:
+        return {}
+    ids = raw.split(",")
+    uuids = env.get("SDM_GPU_UUIDS", "").split(",")
+    if (
+        len(ids) < 2
+        or len(ids) != len(uuids)
+        or len(set(ids)) != len(ids)
+        or len(set(uuids)) != len(uuids)
+        or any(not re.fullmatch(r"0|[1-9][0-9]*", i) for i in ids)
+        or any(not re.fullmatch(r"GPU-[a-fA-F0-9-]+", u) for u in uuids)
+    ):
+        raise ValueError("Invalid managed GPU group identity")
+    return dict(zip(map(int, ids), uuids, strict=True))
+
+
 def parse_api_tokens(raw: str) -> dict[str, str]:
     """Parse OCR_SERVER_API_TOKENS ``token:label,token:label`` into ``{token: label}``.
 
@@ -403,7 +427,15 @@ def load_settings(env: Mapping[str, str], profile: dict | None) -> Settings:
             "OCR_SERVER_API_TOKEN was replaced by OCR_SERVER_API_TOKENS "
             "(token:label list)"
         )
+    from ocrserver.autotune.runtime import read_runtime_manifest, resolve_seq_limit
+
+    cap = resolve_seq_limit(env, read_runtime_manifest(env))
     decisions = (profile or {}).get("decisions", {})
+    saved = decisions.get("vl_lanes")
+    if "vl_lanes" in decisions and (type(saved) is not int or saved < 1):
+        raise ValueError("vl_lanes must be a positive integer")
+    if saved is not None and saved > cap:
+        decisions = {}
     values = {}
     for setting_field in fields(Settings):
         name, default = setting_field.name, setting_field.default
@@ -436,4 +468,10 @@ def load_settings(env: Mapping[str, str], profile: dict | None) -> Settings:
                 values[name] = raw
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Invalid configuration for {_ENV_KEYS[name]}") from exc
+    values["vl_max_num_seqs"] = cap
+    if _env_str(env, "OCR_VL_LANES") is not None:
+        if values["vl_lanes"] > cap:
+            raise ValueError("OCR_VL_LANES exceeds engine capacity")
+    else:
+        values["vl_lanes"] = min(values["vl_lanes"], cap)
     return Settings(**values)

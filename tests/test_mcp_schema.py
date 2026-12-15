@@ -32,6 +32,7 @@ class FakePipeline:
         timeout,
         *,
         close_images=False,
+        encode_images=True,
         on_page=None,
         dpi=None,
         reread=False,
@@ -187,7 +188,9 @@ async def test_ocr_tools_disclose_persistence_with_truthful_annotations():
 
 async def test_public_bootstrap_protected_data_and_headless_mode():
     for exposed in (True, False):
-        settings = ApiSettings(api_tokens="never-in-bootstrap:test", expose_frontend=exposed)
+        settings = ApiSettings(
+            api_tokens="never-in-bootstrap:test", expose_frontend=exposed
+        )
         app = create_app(settings, FakePipeline(), FakeRecognizer())
         schema = app.openapi()
         assert (

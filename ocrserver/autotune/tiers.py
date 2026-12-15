@@ -31,6 +31,9 @@ class GpuInfo:
     vram_free_gb: float | None = None
     vram_total_gb: float | None = None  # precise total; vram_gb is a floored int
 
+    total_bytes: int | None = None
+    free_bytes: int | None = None
+
 
 def detect_gpu() -> GpuInfo | None:
     """Inspect CUDA device zero, returning None when detection is unavailable."""
@@ -40,6 +43,7 @@ def detect_gpu() -> GpuInfo | None:
         if not torch.cuda.is_available():
             return None
         props = torch.cuda.get_device_properties(0)
+        free_bytes = None
         free_gb: float | None = None
         try:
             free_bytes, _ = torch.cuda.mem_get_info(0)
@@ -48,6 +52,8 @@ def detect_gpu() -> GpuInfo | None:
             free_gb = None
         return GpuInfo(
             name=props.name,
+            total_bytes=int(props.total_memory),
+            free_bytes=free_bytes,
             uuid=str(getattr(props, "uuid", "unknown")),
             vram_gb=int(props.total_memory // (1024**3)),
             compute_capability=(props.major, props.minor),
@@ -140,6 +146,63 @@ def _env_bool(env: Mapping[str, str], key: str) -> bool | None:
     return v in ("1", "true", "yes", "on")
 
 
+def _cold_budget(total: int, free: int, layout: int) -> int:
+    return min(total * 90 // 100, free * 92 // 100, free - layout)
+
+
+def search_ceiling(total: int, free: int, layout: int, engine: int) -> int:
+    """Bound the cold sequence search by visible bytes and the layout reserve."""
+    if min(total, free, layout, engine) <= 0 or free > total:
+        return 0
+    budget = _cold_budget(total, free, layout)
+    return _sequence_cap(total, budget, engine)
+
+
+def _sequence_cap(total: int, budget: int, engine: int) -> int:
+    gib = 1 << 30
+    for size, target, cap in ((24, 8.5, 64), (16, 6, 32), (0, 4, 16)):
+        if total >= size * gib and budget >= int(target * gib):
+            return min(cap, engine)
+    return 0
+
+
+def cold_fraction(total: int, free: int, layout: int, cap: int) -> float:
+    """Round the joint cold budget down to vLLM precision."""
+    if min(total, free, layout, cap) <= 0 or free > total:
+        raise ValueError("Invalid cold GPU budget")
+    gib = 1 << 30
+    budget = _cold_budget(total, free, layout)
+    desired = 17 * gib // 2 if cap > 32 else 6 * gib if cap > 16 else 4 * gib
+    target = min(budget, max(total // 5, desired))
+    milli = target * 1000 // total
+    if milli * total < 3500 * gib:
+        raise ValueError("Insufficient GPU memory")
+    return milli / 1000
+
+
+def _throughput_budget(gpu: GpuInfo, env: Mapping[str, str]) -> tuple[int, float]:
+    total, free = gpu.total_bytes, gpu.free_bytes
+    if not total or free is None:
+        raise ValueError("Throughput tuning requires a cold GPU memory reading")
+    layout = (_env_int(env, "OCR_LAYOUT_GPU_MEMORY_MB") or 3584) << 20
+    cap = max(1, search_ceiling(total, free, layout, 64))
+    requested = _env_int(env, "OCR_VLLM_MAX_NUM_SEQS")
+    if requested and requested > cap:
+        raise ValueError("OCR_VLLM_MAX_NUM_SEQS exceeds the cold GPU budget")
+    seq = requested or cap
+    fraction = cold_fraction(total, free, layout, seq)
+    override = _env_float(env, "OCR_VLLM_GPU_MEM_UTIL")
+    if override is not None:
+        if not (7 << 29) <= override * total <= _cold_budget(total, free, layout):
+            raise ValueError("OCR_VLLM_GPU_MEM_UTIL conflicts with the layout budget")
+        cap = max(1, _sequence_cap(total, int(override * total), cap))
+        if requested and requested > cap:
+            raise ValueError("OCR_VLLM_MAX_NUM_SEQS exceeds the explicit allocation")
+        seq = requested or cap
+        fraction = override
+    return seq, fraction
+
+
 def select_tier(gpu: GpuInfo | None, env: Mapping[str, str]) -> dict:
     """Choose launch capacity from GPU resources and validated explicit overrides.
 
@@ -157,13 +220,20 @@ def select_tier(gpu: GpuInfo | None, env: Mapping[str, str]) -> dict:
         max_seqs = 16
     # gpu_memory_utilization is sized to actual need + free VRAM, not a fixed
     # per-tier fraction (the model is small; don't grab the whole card).
-    mem_util = dynamic_gpu_mem_util(gpu)
+    joint = (
+        gpu is not None
+        and env.get("OCR_TUNING_OBJECTIVE", "").strip().lower() == "throughput"
+    )
+    if joint:
+        max_seqs, mem_util = _throughput_budget(gpu, env)
+    else:
+        mem_util = dynamic_gpu_mem_util(gpu)
 
     dtype = "bfloat16" if cc >= (8, 0) else "float16"
     enforce_eager = False
 
     override = _env_float(env, "OCR_VLLM_GPU_MEM_UTIL")
-    if override is not None:
+    if override is not None and not joint:
         if not 0 < override <= 1:
             raise ValueError("OCR_VLLM_GPU_MEM_UTIL must be within (0, 1]")
         if gpu is not None:

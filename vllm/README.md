@@ -93,13 +93,37 @@ Configured via `.env` and `compose.yml` (Sections 02 and 09):
 - Temporary manifest files are fsynced and `chmod`ded to `0o644` before atomic
   `os.replace`, because `vllm-paddleocr` runs as root while `ocr-api` reads the
   shared volume as unprivileged UID `1000`.
-- A manifest write failure logs a warning and does not block `vllm serve` from
-  starting; `ocr-api` falls back to its own GPU probe if the file is absent.
+- A live launch requires a detected GPU with compute capability 7.5 or
+  higher. Check Paddle layout support separately on each architecture.
+  Stage 1 invalidates old metadata before launch. The version 2 manifest
+  includes the selected UUID, exact memory readings and final engine flags.
+  A managed launch fails on publication failure or a mismatched runtime ID.
+  At a managed restart the last published manifest moves to a sibling file
+  with suffix `.previous`. Within one generation, changing the device,
+  launch command, vLLM version or runner blocks startup. A resident layout
+  predictor can lower the free memory reading. Drain and restart the whole
+  pair through the launcher to recalculate the limits with a new generation.
+- With `OCR_TUNING_OBJECTIVE=throughput`, measure at cold startup. Reserve
+  `OCR_LAYOUT_GPU_MEMORY_MB` (default 3584 MiB) once. Cap vLLM by 90% of
+  total, 92% of free and free minus layout, taking the smallest. Search
+  targets of 4, 6 and 8.5 GiB allow at most 16, 32 and 64 sequences within
+  the hardware tier. Below the first target try one sequence only if the
+  rounded allocation still covers 3.5 GiB. Lower budgets fail at startup.
+  A higher explicit fraction or sequence count cannot bypass these limits.
 - Stage 2 fingerprints the command digest and runner selection as well as the
   tier and effective measurement settings. Changed engine flags invalidate reuse.
 - The published host port (`127.0.0.1:${OCR_VLLM_DOCS_PORT:-8081}`) exposes vLLM's
   OpenAI-compatible API and `/metrics` without bearer authentication; keep it
   bound to loopback.
+
+### Independent engines in a GPU group
+
+With the experimental `OCR_GPU_DEVICES` launcher mode, each selected index
+gets its own private engine, worker, runtime manifest, cache and tuning profile.
+Each pair sees just one local GPU at index 0. The assigned GPU UUID and runtime
+generation must match at startup. The coordinator uses HTTP and reserves no GPU.
+Each model needs enough free memory on its own device. Model ports are internal.
+Benchmark each card alone before comparing the group on the same host.
 
 ## Capabilities and limits
 
@@ -108,8 +132,7 @@ override individual flags via `.env`, and inspect the selected
 tier in `/app/runtime/vllm-hardware.json` or `GET /health`.
 
 **You cannot:** run `vllm-paddleocr` without an NVIDIA GPU and container runtime,
-spread one stack across several GPUs (it reserves only `OCR_GPU_DEVICE`, shared
-with `ocr-api`), or rely on `OCR_SERVER_API_TOKENS` to authenticate direct host requests to port
+combine VRAM from different cards for a single replica, or rely on `OCR_SERVER_API_TOKENS` to authenticate direct host requests to port
 `8081`.
 
 ## Recipes

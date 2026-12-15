@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 
-from autotune_entrypoint import _normalize_for_cer
+import pytest
+
+from autotune_entrypoint import _cer, _normalize_for_cer
 from ocrserver.autotune.fingerprint import (
     _effective_cpu_count,
     _memory_limit_gb,
@@ -30,6 +32,54 @@ def test_unicode_normalization_preserves_non_latin_text():
 def test_output_equivalence_gate_detects_content_change():
     assert output_equivalence_gate(["same output"], ["same output"]).passed
     assert not output_equivalence_gate(["different"], ["same output"]).passed
+
+
+@pytest.mark.parametrize("entity", ["&#x27;", "&#X27;", "&#39;", "&apos;", "&rsquo;"])
+def test_table_reread_entity_is_not_a_new_tax_amount(entity):
+    reference = "Current year’s adjustments 10"
+    reread = f"<tr><td>Current year{entity}s adjustments</td><td>10</td></tr>"
+    assert _cer(reread, reference) == 0
+    assert _normalize_for_cer(reread) == "current year s adjustments 10"
+
+
+def test_real_digit_change_after_entity_decoding_still_fails_long_form():
+    prefix = "Long document " * 400
+    ref = _normalize_for_cer(prefix + "<td>Year’s total 102</td>")
+    same = _normalize_for_cer(prefix + "<td>Year&#x27;s total 10&#50;</td>")
+    different = _normalize_for_cer(prefix + "<td>Year&#39;s total 10&#51;</td>")
+    assert same == ref
+    assert output_equivalence_gate([same], [ref]).passed
+    assert not output_equivalence_gate([different], [ref]).passed
+
+
+def test_normalization_keeps_visible_numbers_and_decodes_entities_once():
+    assert _normalize_for_cer("&lt;123&gt; &#xFF14; &sup2;") == "123 4 2"
+    assert _normalize_for_cer("&amp;#39; &#39 more #27") == "39 39 more 27"
+    assert _normalize_for_cer("27 &#x27; x27") == "27 x27"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ("<td></td>", ""),
+        ("☐", ""),
+        ("☐", "☑"),
+        ("<td></td>", '<td colspan="2"></td>'),
+    ],
+)
+def test_equivalent_table_text_cannot_mask_structure_changes(change):
+    from ocrserver.autotune.gates import table_signature
+
+    original = (
+        "<table><tr><td>Year’s total</td><td>10</td><td></td><td>☐</td></tr></table>"
+    )
+    reread = original.replace("’", "&#x27;").replace("☐", "&#x2610;")
+    reread = reread.replace("<td>", "<td style='text-align: left'>")
+    assert _normalize_for_cer(reread) == _normalize_for_cer(original)
+    assert table_signature(reread) == table_signature(original)
+    altered = original.replace(*change)
+    assert _normalize_for_cer(altered) == _normalize_for_cer(original)
+    assert table_signature(altered) != table_signature(original)
 
 
 def test_autotune_promotes_fast_equivalent_candidate(tmp_path):

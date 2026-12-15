@@ -121,7 +121,7 @@ Client / Console / MCP ──► ocr_server.py + ocrserver/ (FastAPI, :8020) ─
 | Method & Path | Auth required? | Purpose |
 |---|---|---|
 | `GET /health` | No | Liveness, `mode` (`ocr` or `archive_only`), upstream `vllm-paddleocr` reachability (`reachable`, `unreachable`, or `disabled` in archive-only mode), `ocr_enabled`, active autotune profile, and storage status |
-| `GET /stats` | Yes (when token set) | Queue depths, active requests, circuit-breaker state, and cumulative counters |
+| `GET /stats` | Yes (when token set) | Acquired parse slots, active requests and, in group mode, GPU worker counts. |
 | `GET /metrics` | Yes (when token set) | Prometheus text metrics (`ocr://metrics` in MCP) |
 | `POST /parse` | Yes (when token set) | Parse a PDF, image, or Office document (multipart upload or JSON base64) into structured pages, blocks, Markdown, and optional `json_rag` |
 | `GET /parse/progress/{progress_id}` | Yes (when token set) | In-memory progress of a multipart `/parse` that sent `progress_id` (state, page/block counters, ETA); rate-limit exempt for console polling; `404` unknown/expired, `422` malformed id |
@@ -178,6 +178,33 @@ descriptions live in [`.env.example`](../.env.example) and
   both storage roles enabled and is normally set by `compose.archive-only.yml`.
 
 ## Behaviour contracts
+
+- The API reads the engine sequence limit from the validated Stage-1
+  manifest. A conflicting explicit setting fails startup. For an external
+  server without a manifest the default is 16. The shared admission limit
+  remains the smaller of this cap and `OCR_VL_MAX_INFLIGHT`. An incompatible
+  cached profile is discarded in full. Calibration and serving both respect
+  the limit even when autotune fails or is disabled.
+- For GPU layout, `OCR_TUNING_OBJECTIVE=balanced` limits automatic VL
+  concurrency per document to half the engine sequences, rounded down,
+  while retaining the safe baseline of up to two lanes. `throughput` can
+  use the full engine capacity. Both searches stop at 64 lanes. Explicit
+  `OCR_VL_LANES` fixes the count up to the engine limit. GPU `throughput`
+  ranks multi-region reports and guards performance on all four PDFs and
+  the full workload. Quick mode runs the measured candidates in opposite
+  orders across two passes when time permits. When only the overall rate
+  is unstable, it can recheck the baseline once and give one faster
+  candidate a third pass if recovery is possible within the budget.
+  All measured passes count. `balanced` scores all four PDFs and
+  accounts for short image reads. The
+  [calibration guide](../calibration/README.md#gpu-workload-and-scoring)
+  describes the measurements and checks applied before saving a profile.
+- PDF blocks render into owned contiguous BGR arrays under the PDFium lock.
+  Embedded PNGs are encoded for responses requesting images and for active
+  archive captures. The element route is unchanged. The Prometheus histogram
+  `ocr_pipeline_phase_seconds` measures wall time for document wait, render,
+  block, BGR preparation, extraction and reread. The block duration includes
+  inner phases. Do not sum overlapping durations.
 
 - **Bearer authentication (`OCR_SERVER_API_TOKENS`)** parses `token:label`
   entries at startup (malformed or duplicate entries fail fast without echoing the
@@ -247,12 +274,33 @@ descriptions live in [`.env.example`](../.env.example) and
   `cut_repetition` / `repeated_rows`, `megapixels`, `chars`, `reread`). Areas
   and the density are measured at 200 dpi and scaled by the page's dpi. With
   `OCR_TABLE_REREAD` on, `/parse` and `/parse/chunks` ask `PipelineBackend` for a
-  second reading (startup calibration never does): it keeps such a page back, with the
-  pages after it in the same block, until the block's stream ends; it then
-  reads each suspect block once more at two megapixels (a crop within the
+  second reading. Startup calibration also enables this option for PDFs
+  when the API does. The pipeline keeps such a page back, with the
+  pages after it in the same block, until the block's stream ends. It then
+  reads each suspect block again at two megapixels (a crop within the
   reader's own limit is enlarged to it) and keeps the second reading only when
-  the same rules are silent on it and it says more than the first. `reread`
-  says what became of the block:
+  the same rules are silent on it and it says more than the first, with the
+  exception for repeated rows described below.
+
+  The separate `footnote_overlap` check also covers small plain tables.
+  When the next block is a `vision_footnote` crossing the bottom edge,
+  a last row with the same number groups and closely matching words can
+  trigger a crop reading at the original pixel limit. The second reading
+  must omit the final row and reproduce all preceding rows exactly. The footnote
+  is preserved as a separate block. If the check fails or the time runs
+  out, both original blocks remain available for review.
+
+  A recovered table with `cut_repetition` may still lack its input fields.
+  If a plain grid has no checkboxes and repeats at least two distinct line
+  numbers at both edges, the pipeline checks the same crop once in isolation
+  at the original 1,003,520-pixel limit. It accepts that reading only if
+  it passes the usual checks and adds a blank trailing column and unchecked
+  boxes while preserving every existing cell in order. The comparison
+  decodes HTML entities, collapses whitespace and treats straight and curly
+  apostrophes alike. The model supplies all cells and controls. A failed
+  check or an expired budget leaves the accepted reread in place.
+
+  The `reread` field reports the outcome.
   - `kept`: the second reading replaced the first in blocks and Markdown, and
     the warning is `info`. It passed the checks, which makes it usually whole,
     not surely: of 26 kept readings of looping blocks measured, 4 still found
@@ -261,9 +309,10 @@ descriptions live in [`.env.example`](../.env.example) and
   - `skipped`: no second reading was applied. Second readings are made only
     while more than 60 s of the block's budget are left, that budget being the
     smaller of the request time left and `OCR_PAGE_TIMEOUT` times the pages of
-    the block; when 60 s are left every page still waiting is delivered with
-    its first reading and a second reading still running is dropped, so no
-    finished page is lost to it. With `OCR_PAGE_TIMEOUT` at 60 s or less a
+    the block. When 60 s are left the pipeline delivers each waiting page
+    with its saved reading and discards any work still running. A page
+    awaiting its first recovery retains its original reading.
+    With `OCR_PAGE_TIMEOUT` at 60 s or less a
     one-page parse is therefore never read twice. A second reading that fails
     is `skipped` too.
   - `off`: `OCR_TABLE_REREAD=false`.
@@ -314,6 +363,64 @@ descriptions live in [`.env.example`](../.env.example) and
   only costs listings one manifest read until the next `stack.* up` prunes it. A
   partial deletion keeps the entry, so the archive stays listed for a retry.
 
+### Private inference in a GPU group
+
+The [launchers](../scripts/README.md) accept an experimental group of
+NVIDIA devices. The API runs as a coordinator without a local predictor or
+autotune profile. The public queue, request deadline, progress registry,
+rasterization, element preprocessing, chunking and archive writer remain
+global. Each worker uses a single Paddle predictor and a dedicated HTTP
+connection to its own model service. Each GPU has an independent memory
+budget. The coordinator reads the tokenizer from the first model cache.
+
+[The pool](gpu_pool.py) assigns each whole document to one healthy worker.
+It uses FIFO admission and observed page rates. Each worker has separate
+element slots and a shared vLLM limit. The scheduler prefers engines with
+room under that limit before comparing costs. It accounts for active
+elements and the document's configured lanes. The coordinator reserves buffer
+capacity before preparing documents. Workers check byte and pixel bounds
+before allocating rasters.
+An uncertain request is cancelled once and the worker is excluded until a
+fresh probe confirms idle state. There is no automatic replay on another GPU.
+
+[The client](gpu_client.py) authenticates to [the worker](gpu_worker.py)
+on port 8022 with a dedicated bearer credential mounted at
+`/run/secrets/ocr_gpu_internal`. These five routes stay off the public API.
+
+| Method and private route | Contract |
+|---|---|
+| GET `/internal/v1/ready` | Protocol version, model, revision, GPU identity, readiness, idle state, element slots, shared slots and document lanes |
+| GET `/internal/v1/engine-metrics` | Bounded, allowlisted vLLM counters for this GPU without upstream labels |
+| POST `/internal/v1/blocks` | Streaming BGR block followed by ordered page records and optional PNGs |
+| POST `/internal/v1/element` | JSON with prepared PNG, task and remaining milliseconds. Returns text and finish reason |
+| DELETE `/internal/v1/attempts/{id}` | Cancel a known attempt and report whether it is draining |
+
+Both POSTs use a fresh UUIDv4 in `X-SDM-Attempt`. The [binary codec](gpu_wire.py)
+uses network byte order. The `SDM1` header (`!4sHHII`) carries page count, flags,
+DPI and remaining milliseconds. Each `!IIII` page header gives ordinal, width,
+height and byte count. Exactly three BGR bytes per pixel follow. The response
+uses `!BII` for type, index and length. Types 1–4 carry JSON metadata, PNG, end
+and terminal error respectively. Type 5 also ends a complete response, with
+zero index and length. It means a native reread is still draining. Deliver
+the completed pages and keep the reservation until a fresh idle probe. The
+next block waits on the same GPU within the original request deadline.
+Limits are 16 MiB per metadata record, 64 MiB
+per PNG, 4 KiB per error and 320 MiB of accumulated response data per document.
+An exceptionally image-heavy document may reach this internal limit before
+its final block. Only complete pages survive
+an interrupted transfer. Neither direction accepts compression.
+
+All workers must be ready together before first use. Later, losing the last
+ready worker switches health to `degraded` and rejects new inference with 503.
+Authenticated diagnostics expose `gpu_workers_total`, `gpu_workers_ready`
+and `gpu_workers_busy` in `/stats`, with `ocr_` prefixes in `/metrics`.
+With API authentication enabled, `GET /stats?gpu_engines=true` also collects
+per-slot counters. The coordinator contacts the private workers concurrently
+and verifies the identity of each response. This snapshot includes a digest
+of the ordered device selection. A missing slot returns an empty object.
+Routine console polls and health checks never trigger a model metrics scrape.
+This experimental mode still needs performance qualification on physical pairs.
+
 ## Capabilities and limits
 
 **You can:** parse PDFs, images, and 9 Office/OpenDocument formats; extract
@@ -321,11 +428,11 @@ layout-ordered blocks, HTML/Markdown tables, LaTeX formulas, charts, seals, and
 2D text spotting coordinates; chunk documents for RAG with mathematical token
 bounds and provenance; and archive outputs to S3.
 
-**You cannot:** run `ocr-api` in OCR mode without an NVIDIA GPU (layout analysis uses
+**You cannot:** run OCR inference without an NVIDIA GPU (layout analysis uses
 `paddlepaddle-gpu` 3.2.1 built for CUDA 12.6, which cannot import without
 `libcuda`; verified on compute capability 8.9 — CUDA 12.6 has no Blackwell
 `sm_120` target, so RTX 50-series cards need a newer Paddle build), run layout
-on a different GPU from vLLM (both reserve the one `OCR_GPU_DEVICE` card), share a
+on a different GPU from its paired vLLM engine, share a
 card under 8 GB with vLLM at the default `OCR_LAYOUT_GPU_MEMORY_MB`, restart
 `vllm-paddleocr` alone on an 8 GB card while `ocr-api` holds layout VRAM, run
 `/parse` or `/ocr` without a reachable `vllm-paddleocr`
@@ -334,8 +441,9 @@ answer `503 ocr_disabled_archive_only`; that mode starts without any GPU because
 Paddle loads only on the first inference, which it never admits), process multi-frame TIFF/GIF animations on `/ocr`, exceed configured
 pixel/byte/page budgets without receiving `413`/`422`, mutate S3 archives
 without the browser role enabled and exact `confirm` strings, or rely on
-`table_suspect` to find every incomplete table: it finds reading loops, not a
-large table read to its end with rows missing. Its sizes assume a known
+`table_suspect` to find every incomplete table. It detects reading loops and
+possible footnote duplication but can miss rows omitted from large tables.
+Its sizes assume a known
 resolution: an image input has none and is judged at its native pixels, so a
 scan far from 200 dpi is measured on a different scale. After `repeated_rows`
 any second reading the rules are silent on is accepted, even a shorter one,

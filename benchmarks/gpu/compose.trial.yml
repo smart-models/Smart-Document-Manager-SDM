@@ -1,0 +1,46 @@
+# Applied to the selected snapshot with an explicit project directory and -p.
+services:
+  ocr-api:
+    image: "${TRIAL_API_IMAGE:?}"
+    container_name: "${TRIAL_NAME:?}-api"
+    build: !reset null
+    restart: "no"
+    environment:
+      OCR_STORAGE_ENABLED: "false"
+      OCR_STORAGE_BROWSER_ENABLED: "false"
+      OCR_S3_ACCESS_KEY: ""
+      OCR_S3_SECRET_KEY: ""
+      OCR_S3_BROWSER_ACCESS_KEY: ""
+      OCR_S3_BROWSER_SECRET_KEY: ""
+  vllm-paddleocr:
+    image: "${TRIAL_MODEL_IMAGE:?}"
+    container_name: "${TRIAL_NAME:?}-model"
+    build: !reset null
+    restart: "no"
+  storage-init:
+    image: "${TRIAL_API_IMAGE:?}"
+    container_name: "${TRIAL_NAME:?}-init"
+    build: !reset null
+  ocr-mcp:
+    container_name: "${TRIAL_NAME:?}-mcp"
+  seaweedfs:
+    container_name: "${TRIAL_NAME:?}-s3"
+  storage-gateway:
+    container_name: "${TRIAL_NAME:?}-gateway"
+
+volumes:
+  ocr-runtime-profile:
+    name: "${TRIAL_NAME:?}-ocr-runtime-profile"
+  ocr-autotune-profile:
+    name: "${TRIAL_NAME:?}-ocr-autotune-profile"
+  vllm-model-cache:
+    name: "${TRIAL_NAME:?}-vllm-model-cache"
+  ocr-paddlex-cache:
+    name: "${TRIAL_NAME:?}-ocr-paddlex-cache"
+  ocr-output-storage:
+    name: "${TRIAL_NAME:?}-ocr-output-storage"
+networks:
+  ocr-private:
+    name: "${TRIAL_NAME:?}-ocr-private"
+  ocr-storage-internal:
+    name: "${TRIAL_NAME:?}-ocr-storage-internal"

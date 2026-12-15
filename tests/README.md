@@ -92,6 +92,19 @@ Configured in [`../pyproject.toml`](../pyproject.toml):
 - Any test creating temporary files must use pytest's `tmp_path` fixture so the
   working tree stays clean.
 
+Use `tests/test_gpu_trial.py`, `tests/test_verify_gpu_profile.py` and
+`tests/test_benchmark.py` for trial identity, partial pages, attempt journals
+and telemetry. `tests/test_gpu_counters.py` checks engine counters.
+`tests/test_verify_storage_live.py` checks the archive verifier with fixtures.
+`tests/test_gpu_candidate_image.py` checks the experimental
+image recipe offline. Runtime and profile limits are covered by the autotune
+tests. These checks do not qualify a physical GPU.
+
+`tests/test_gpu_wire.py`, `tests/test_gpu_pool.py` and
+`tests/test_mcp_gpu_health.py` exercise private protocol, scheduling and
+reduced-capacity contracts in isolation. Multi-GPU execution is not enabled
+by these tests.
+
 ## Capabilities and limits
 
 **You can:** run the entire `tests/` directory offline on Windows, Linux, or
@@ -114,6 +127,15 @@ python -m pytest
 ```powershell
 python -m pytest tests/test_stack_core.py tests/test_stack_verifiers.py tests/test_stack_launchers.py -q
 ```
+
+### Parallel inference checks
+
+Run `python -m pytest tests/test_gpu_client.py tests/test_gpu_worker.py tests/test_gpu_wire.py tests/test_gpu_pool.py tests/test_mcp_gpu_health.py -q`
+for the public routes, private HTTP transport, cancellation and reduced
+capacity. The ASGI round trip exercises the real worker and coordinator
+with fake inference. Add `tests/test_gpu_launch.py`, `tests/test_gpu_topology.py`
+and the launcher suites to verify device selection, service isolation and
+switching. Hardware scaling requires a separate run with two physical GPUs.
 
 ## Verification
 

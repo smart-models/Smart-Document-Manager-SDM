@@ -36,9 +36,11 @@ from ocrserver.artifacts import ArtifactCapture, source_format
 from ocrserver.chunking.api import register_chunk_routes
 from ocrserver.chunking.errors import ChunkError
 from ocrserver.chunking.runtime import ChunkRuntime
-from ocrserver.config import Settings, load_settings
+from ocrserver.autotune.runtime import RuntimeEnvironment
+from ocrserver.config import Settings, coordinator_devices, load_settings
 from ocrserver.element_ocr import (
     ImageTooLargeError,
+    check_pixel_limit,
     load_element_image,
     MultiframeImageError,
     SPOTTING_UPSCALE_THRESHOLD,
@@ -52,6 +54,8 @@ from ocrserver.metrics import (
     ACTIVE_REQUESTS,
     ARCHIVE_ONLY_MODE,
     AUTOTUNE_INFO,
+    GPU_PIPELINE_SECONDS,
+    GPU_WORKERS,
     PAGE_DURATION,
     PAGES_PROCESSED,
     QUEUE_SIZE,
@@ -71,9 +75,9 @@ from ocrserver.pdf_utils import (
     pdf_page_count,
     pdf_page_pixels,
     plan_blocks,
-    render_pages,
+    render_pages_bgr,
 )
-from ocrserver.pipeline_backend import PipelineBackend
+from ocrserver.pipeline_backend import PipelineBackend, to_bgr_ndarray
 from ocrserver.progress import ProgressEntry, ProgressRegistry, parse_progress_id
 from ocrserver.schemas import (
     APP_VERSION,
@@ -199,6 +203,7 @@ class _Admission:
         self.pending = pending
         self.gauge = gauge
         self.acquired = False
+        self.buffer_slot = None
         self.worker = None
         self.memory = None
 
@@ -254,6 +259,9 @@ class _Admission:
         return result
 
     def _release(self) -> None:
+        if self.buffer_slot is not None:
+            self.buffer_slot.release()
+            self.buffer_slot = None
         if self.memory is not None:
             budget, amount = self.memory
             self.memory = None
@@ -291,8 +299,8 @@ def _quality_warnings(index: int, result: dict) -> list:
     """Warnings for what ocrserver.quality found on one page (0-based index).
 
     ``layout_low_confidence``: the layout boxes scored low, so text may have
-    been left out. ``table_suspect``: a table or list block looks like a
-    reading loop; ``details.reread`` says what became of it. When a second
+    been left out. ``table_suspect`` covers reading loops and possible
+    footnote duplication. ``details.reread`` reports the outcome. When a second
     reading replaced the first (``kept``) the warning is only informative:
     that reading passed the checks, which does not prove the block is whole.
     """
@@ -318,14 +326,26 @@ def _quality_warnings(index: int, result: dict) -> list:
         where = (
             f"Page {index + 1}, block {suspect['block_id']} ({suspect['block_type']})"
         )
-        out.append(
-            make_warning(
-                "table_suspect",
+        if suspect["reason"] == "footnote_overlap":
+            message = (
+                f"{where} was reread without the overlapping footnote row. "
+                "The footnote remains a separate block."
+                if kept
+                else f"{where} may repeat the adjacent footnote in its last row. "
+                "The original reading was retained."
+            )
+        else:
+            message = (
                 f"{where}: the first reading was cut short or looping; a second "
                 "reading that passed the checks replaced it."
                 if kept
                 else f"{where}: the reading looks cut short or looping; "
-                "its text may be incomplete.",
+                "its text may be incomplete."
+            )
+        out.append(
+            make_warning(
+                "table_suspect",
+                message,
                 severity="info" if kept else "warning",
                 target=target,
                 details={**suspect, "reread": suspect.get("reread", "off")},
@@ -400,6 +420,8 @@ def _prepare_document(
     capture: ArtifactCapture | None = None,
     deadline: float | None = None,
     on_truncation: Callable[[int, int], None] | None = None,
+    *,
+    remote: bool = False,
 ):
     """Capture original input, convert Office and load bounded document pages.
 
@@ -407,14 +429,19 @@ def _prepare_document(
     Optional capture failure disables archival without preventing OCR
     preparation. PDF blocks are sized from page dimensions without rendering
     and stay within PDF_MAX_PAGE_PIXELS; a single page over it is a 413. Image
-    frames are already decoded, so their plan pixels are capped at the budget
-    (no new 413 for images) and `close` releases frames never handed out.
+    frames on the local path are already decoded. The coordinator inspects
+    actual dimensions first and decodes only one bounded block at a time.
     """
     warnings = []
 
     def blocks(pixels: list[int]) -> list[range]:
         return plan_blocks(
-            pixels, settings.pdf_max_page_pixels, BLOCK_MAX_PIXELS, MAX_BLOCK_PAGES
+            pixels,
+            min(settings.pdf_max_page_pixels, BLOCK_MAX_PIXELS)
+            if remote
+            else settings.pdf_max_page_pixels,
+            BLOCK_MAX_PIXELS,
+            MAX_BLOCK_PAGES,
         )
 
     kind = None if is_pdf(data) else office_format(data)
@@ -453,13 +480,28 @@ def _prepare_document(
         pixels = pdf_page_pixels(data, dpi, effective)
         return _DocumentPlan(
             blocks(pixels),
-            lambda block: render_pages(data, dpi, block),
+            lambda block: render_pages_bgr(data, dpi, block),
             len(pixels),
             dpi,
             lambda: None,
         ), warnings
     with _image_errors():
-        pages, total = load_image_pages(data, max_pages)
+        if remote:
+            pages = []
+            with Image.open(io.BytesIO(data)) as source:
+                total = max(1, getattr(source, "n_frames", 1))
+                pixels = []
+                for index in range(min(total, max_pages)):
+                    source.seek(index)
+                    check_pixel_limit(source)
+                    area = source.width * source.height
+                    if area > BLOCK_MAX_PIXELS:
+                        raise ImageTooLargeError(
+                            "Image exceeds the transport pixel limit"
+                        )
+                    pixels.append(area)
+        else:
+            pages, total = load_image_pages(data, max_pages)
     if total > max_pages and on_truncation is not None:
         try:
             on_truncation(max_pages, total)
@@ -484,6 +526,25 @@ def _prepare_document(
                 target={"field": "dpi"},
             )
         )
+    if remote:
+
+        def render_remote(block: range):
+            with _image_errors(), Image.open(io.BytesIO(data)) as source:
+                arrays = []
+                for index in block:
+                    source.seek(index)
+                    check_pixel_limit(source)
+                    arrays.append(to_bgr_ndarray(source))
+                return arrays
+
+        return _DocumentPlan(
+            plan_blocks(pixels, BLOCK_MAX_PIXELS, BLOCK_MAX_PIXELS, MAX_BLOCK_PAGES),
+            render_remote,
+            len(pixels),
+            None,
+            lambda: None,
+        ), warnings
+
     handed: set[int] = set()
 
     def render(block: range) -> list:
@@ -560,7 +621,7 @@ def _prepare_element(
         image.close()
 
 
-def _load_and_validate_profile() -> dict | None:
+def _load_and_validate_profile(runtime=None) -> dict | None:
     """Load profile from disk and validate it against the current fingerprint.
 
     Returns None if no profile path is set, the file is missing, or the
@@ -580,7 +641,9 @@ def _load_and_validate_profile() -> dict | None:
         return None
 
     gpu = detect_gpu()
-    fingerprint = build_fingerprint(gpu, dict(os.environ))
+    fingerprint = build_fingerprint(
+        gpu, runtime if runtime is not None else dict(os.environ)
+    )
     config_mode = os.environ.get("OCR_AUTOTUNE", "quick").strip().lower() or "quick"
     config_objective = (
         os.environ.get("OCR_TUNING_OBJECTIVE", "balanced").strip().lower() or "balanced"
@@ -787,6 +850,7 @@ def create_app(
     vllm_client: VllmClient | None = None,
     *,
     profile: dict | None = None,
+    gpu_group=None,
     token_counter: ContentTokenCounter | None = None,
     chunk_runtime: ChunkRuntime | None = None,
     artifact_store: ArtifactStore | None = None,
@@ -799,6 +863,7 @@ def create_app(
         pipeline: Optional layout/VL backend; otherwise construct the default.
         vllm_client: Optional element inference client; otherwise use HTTP vLLM.
         profile: Optional startup profile exposed in runtime diagnostics.
+        gpu_group: Private HTTP peers for a GPU-free coordinator.
         token_counter: Optional parsed-content token counter.
         chunk_runtime: Optional CPU chunk worker runtime.
         artifact_store: Optional archive writer with bounded storage admission.
@@ -820,6 +885,9 @@ def create_app(
     parse_sem = asyncio.Semaphore(settings.max_queue_size)
     # asyncio.Lock wakes waiters in FIFO order: one document's blocks at a time.
     document_lock = asyncio.Lock()
+    document_buffers = (
+        asyncio.Semaphore(gpu_group.document_slots) if gpu_group else None
+    )
     progress_registry = ProgressRegistry(settings.max_queue_size)
     ocr_sem = asyncio.Semaphore(settings.element_max_slots)
     ocr_memory = _MemoryBudget(settings.element_memory_bytes)
@@ -833,18 +901,24 @@ def create_app(
     if storage_browser is None:
         storage_browser = StorageBrowser(settings)
 
-    if vllm_client is None:
-        vllm_client = VllmClient(settings, vl_inflight, breaker)
-
-    if pipeline is None:
-        pipeline = PipelineBackend(settings, settings.vllm_url, vl_inflight)
+    if gpu_group is not None:
+        if settings.archive_only or pipeline is not None or vllm_client is not None:
+            raise ValueError("Invalid coordinator configuration")
+        vllm_client = gpu_group
+    else:
+        if vllm_client is None:
+            vllm_client = VllmClient(settings, vl_inflight, breaker)
+        if pipeline is None:
+            pipeline = PipelineBackend(settings, settings.vllm_url, vl_inflight)
 
     if token_counter is None:
         token_counter = ContentTokenCounter(
             settings.hf_cache_dir, settings.vllm_model_revision
         )
 
-    autotune_state = _autotune_state(profile, settings)
+    autotune_state = (
+        {"action": "per_worker"} if gpu_group else _autotune_state(profile, settings)
+    )
     ARCHIVE_ONLY_MODE.set(1 if settings.archive_only else 0)
     if profile and profile.get("decisions"):
         AUTOTUNE_INFO.info(
@@ -872,6 +946,8 @@ def create_app(
             # /health reports vllm="disabled" instead of an outage.
             VLLM_UP.set(0)
             poll_task = None
+        elif gpu_group is not None:
+            poll_task = asyncio.create_task(gpu_group.poll())
         else:
             poll_task = asyncio.create_task(_poll_vllm(settings, vllm_client))
         probe_task = asyncio.create_task(_probe_storage(artifact_store))
@@ -1058,6 +1134,16 @@ def create_app(
                         # Wrapped like a route error: /parse and /ocr clients
                         # read detail.code, so the refusal keeps their shape.
                         raise HTTPException(503, detail={"detail": ARCHIVE_ONLY_DETAIL})
+                    if (
+                        gpu_group is not None
+                        and request.method == "POST"
+                        and path in INFERENCE_PATHS
+                        and not gpu_group.pool.available
+                    ):
+                        REQUESTS_REJECTED.labels(reason="backend_unavailable").inc()
+                        raise HTTPException(
+                            503, detail={"detail": {"code": "backend_unavailable"}}
+                        )
             except HTTPException as exc:
                 response = JSONResponse(status_code=exc.status_code, content=exc.detail)
             else:
@@ -1128,6 +1214,8 @@ def create_app(
         storage = artifact_store.diagnostic()
         if settings.archive_only:
             vllm, healthy = "disabled", storage.get("status") == "ok"
+        elif gpu_group is not None:
+            vllm, healthy = gpu_group.pool.health["vllm"], gpu_group.pool.available
         else:
             reachable = VLLM_UP._value.get() == 1.0
             vllm, healthy = ("reachable" if reachable else "unreachable"), reachable
@@ -1144,14 +1232,21 @@ def create_app(
         }
 
     @app.get("/stats", tags=["MONITORING"])
-    async def stats():
-        return {
+    async def stats(gpu_engines: bool = False):
+        result = {
             "queue_size": QUEUE_SIZE._value.get(),
             "active": ACTIVE_REQUESTS._value.get(),
+            **(gpu_group.pool.stats if gpu_group else {}),
         }
+        if gpu_engines and gpu_group is not None and auth_tokens:
+            result["gpu_engines"] = await gpu_group.engine_snapshot()
+        return result
 
     @app.get("/metrics", response_class=PlainTextResponse, tags=["MONITORING"])
     async def metrics():
+        if gpu_group is not None:
+            for name, count in gpu_group.pool.stats.items():
+                GPU_WORKERS[name].set(count)
         return PlainTextResponse(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     @app.get("/parse/progress/{progress_id}", tags=["MONITORING"])
@@ -1342,8 +1437,8 @@ def create_app(
     ):
         """Shared OCR execution over the document's blocks.
 
-        One document at a time holds `document_lock` (FIFO) for its whole block
-        loop; the wait counts against the request budget. Before each block the
+        Each document holds a local lock or one worker reservation for its whole
+        block loop; the wait counts against the request budget. Before each block the
         loop stops on `should_stop()`, when the budget is spent, or when the
         block's pages cannot finish at the per-page pace measured so far. While
         a block runs, `should_stop()` is polled and interrupts it, so the
@@ -1372,6 +1467,10 @@ def create_app(
                         "json_rag": json_rag,
                     }
                 )
+            if document_buffers is not None:
+                async with asyncio.timeout(_remaining(start, settings.request_timeout)):
+                    await document_buffers.acquire()
+                    admission.buffer_slot = document_buffers
             plan, warnings = await admission.prepare(
                 lambda: _prepare_document(
                     data,
@@ -1382,6 +1481,7 @@ def create_app(
                     capture,
                     start + settings.request_timeout,
                     on_truncation,
+                    remote=gpu_group is not None,
                 ),
                 _remaining(start, settings.request_timeout),
             )
@@ -1393,10 +1493,15 @@ def create_app(
                 deadline = start + settings.request_timeout
                 results: list[dict | None] = [None] * plan.pages_total
                 reason = "page_unprocessed: request time budget exhausted"
-                await asyncio.wait_for(
-                    document_lock.acquire(),
-                    _remaining(start, settings.request_timeout),
-                )
+                with GPU_PIPELINE_SECONDS.labels(phase="document_wait").time():
+                    async with asyncio.timeout(
+                        _remaining(start, settings.request_timeout)
+                    ):
+                        if gpu_group is None:
+                            await document_lock.acquire()
+                            backend = pipeline
+                        else:
+                            backend = await gpu_group.reserve()
                 try:
                     durations: list[float] = []
                     pages_reached = 0
@@ -1416,9 +1521,10 @@ def create_app(
                         if progress:
                             progress.begin_block(index, len(block))
                         try:
-                            images = await admission.prepare(
-                                lambda block=block: plan.render(block), remaining
-                            )
+                            with GPU_PIPELINE_SECONDS.labels(phase="render").time():
+                                images = await admission.prepare(
+                                    lambda block=block: plan.render(block), remaining
+                                )
                         except TimeoutError:
                             break
                         budget = deadline - time.monotonic()
@@ -1435,33 +1541,43 @@ def create_app(
                             if progress
                             else {}
                         )
-                        call = asyncio.ensure_future(
-                            pipeline.parse_document(
-                                images,
-                                settings.vl_lanes,
-                                settings.page_timeout,
-                                budget,
-                                close_images=True,
-                                dpi=plan.dpi,
-                                reread=settings.table_reread,
-                                **streamed,
+                        with GPU_PIPELINE_SECONDS.labels(phase="block").time():
+                            call = asyncio.ensure_future(
+                                backend.parse_document(
+                                    images,
+                                    settings.vl_lanes,
+                                    settings.page_timeout,
+                                    budget,
+                                    close_images=True,
+                                    encode_images=bool(
+                                        include_images or capture is not None
+                                    ),
+                                    dpi=plan.dpi,
+                                    reread=settings.table_reread,
+                                    **streamed,
+                                )
                             )
-                        )
-                        # Cancel reacts within the block: interrupting the call
-                        # makes the backend close its stream and free the GPU.
-                        interrupted = False
-                        while should_stop and not call.done():
-                            await asyncio.wait({call}, timeout=0.5)
-                            if should_stop() and not call.done():
-                                interrupted = True
-                                call.cancel()
-                        try:
-                            block_results = await call
-                        except asyncio.CancelledError:
-                            if not interrupted:
-                                raise
-                            reason = "page_unprocessed: request cancelled"
-                            break
+                            # The scheduled call owns the inputs until native drain.
+                            # Drop our reference before allocating the next block.
+                            del images
+                            # Cancel reacts within the block: interrupting the call
+                            # makes the backend close its stream and free the GPU.
+                            interrupted = False
+                            try:
+                                while should_stop and not call.done():
+                                    await asyncio.wait({call}, timeout=0.5)
+                                    if should_stop() and not call.done():
+                                        interrupted = True
+                                        call.cancel()
+                                block_results = await call
+                            except asyncio.CancelledError:
+                                if not call.done():
+                                    call.cancel()
+                                    await asyncio.gather(call, return_exceptions=True)
+                                if not interrupted:
+                                    raise
+                                reason = "page_unprocessed: request cancelled"
+                                break
                         expired = time.monotonic() >= deadline
                         failed = lost = 0
                         for page, result in zip(block, block_results):
@@ -1476,7 +1592,10 @@ def create_app(
                             # Delivered pages were already counted by on_page.
                             progress.end_block(0, failed, lost)
                 finally:
-                    document_lock.release()
+                    if gpu_group is None:
+                        document_lock.release()
+                    else:
+                        await backend.release()
                 unprocessed = [i + 1 for i, r in enumerate(results) if r is None]
                 if progress:
                     # Pages of blocks never completed were not counted yet.
@@ -1906,5 +2025,19 @@ async def _poll_vllm(settings: Settings, vllm_client) -> None:
         await asyncio.sleep(10)
 
 
-_profile = _load_and_validate_profile()
-app = create_app(load_settings(os.environ, _profile), profile=_profile)
+def _build_app():
+    env = RuntimeEnvironment(os.environ)
+    devices = coordinator_devices(env)
+    if devices:
+        from ocrserver.gpu_client import GpuGroup
+        from ocrserver.gpu_wire import read_secret
+
+        settings = load_settings(env, None)
+        return create_app(
+            settings, gpu_group=GpuGroup(settings, devices, read_secret())
+        )
+    profile = _load_and_validate_profile(env)
+    return create_app(load_settings(env, profile), profile=profile)
+
+
+app = _build_app()

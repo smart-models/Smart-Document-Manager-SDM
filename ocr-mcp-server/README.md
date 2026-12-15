@@ -188,6 +188,18 @@ previews Office documents as base64 PDF when the result fits the configured
 byte limit. `ocr_check_health` adds an `mcp` object: this server's
 `input_roots`, `max_file_bytes` and `max_request_body_bytes`.
 
+For a GPU group the same public `/health` preflight applies to all inference
+tools. The coordinator requires every selected worker at initial startup.
+After that, `healthy` means at least one pair can serve requests. A busy
+worker is still healthy. With no reachable pair the status is `degraded`,
+so MCP refuses inference before sending any POST. A timed-out POST is never
+resubmitted to another device. When `ocr_check_health` returns
+`autotune.action="per_worker"`, compare `gpu_workers_ready` with
+`gpu_workers_total` using `ocr_get_stats`. Its `gpu_workers_busy` count
+can include ready workers. MCP calls only the public API and never selects a
+device. Engine counters from `/stats?gpu_engines=true` are available to
+authenticated REST clients separately.
+
 When the OCR API runs in archive-only mode (`stack.* up --archive-only` /
 `-ArchiveOnly`: no `vllm-paddleocr`, no GPU), `/health` reports
 `status=healthy`, `mode=archive_only`, `vllm=disabled` and `ocr_enabled=false`;

@@ -1,6 +1,7 @@
 """Security preflight follows the existing OCR authentication and Compose model."""
 
 from copy import deepcopy
+import os
 
 import pytest
 
@@ -28,6 +29,52 @@ def test_service_token_and_optional_api_auth():
         )
         == []
     )
+
+
+def test_gpu_group_requires_a_dedicated_private_file(tmp_path, monkeypatch):
+    if os.name == "posix":
+        from types import SimpleNamespace
+        from scripts import verify_token_config as verifier
+
+        original = verifier._private_posix
+        monkeypatch.setattr(
+            verifier,
+            "_private_posix",
+            lambda mode: original(
+                SimpleNamespace(st_mode=mode.st_mode, st_gid=mode.st_gid, st_uid=1000)
+            ),
+        )
+    path = tmp_path / "internal"
+    values = configured(OCR_GPU_DEVICES="0,2", OCR_S3_ADMIN_ACCESS_KEY="admin-key")
+    assert validate_tokens(values)
+    values["OCR_GPU_INTERNAL_SECRET_FILE"] = str(path)
+    assert validate_tokens(values)
+    for bad in (
+        "",
+        "   ",
+        "a\nb",
+        "a" * 4097,
+        "admin-key",
+        "api-secret",
+        "mcp-secret",
+        "service-secret",
+    ):
+        path.write_text(bad)
+        path.chmod(0o600)
+        errors = validate_tokens(values)
+        assert errors
+        assert not bad.strip() or bad not in str(errors)
+        assert str(path) not in str(errors)
+    path.write_text("worker-only\n")
+    assert not validate_tokens(values)
+    if os.name == "posix":
+        path.chmod(0o644)
+        assert validate_tokens(values)
+    path.unlink()
+    values["OCR_GPU_DEVICES"] = ""
+    assert not validate_tokens(values)
+    values.update(OCR_GPU_DEVICES="0,2", OCR_ARCHIVE_ONLY="true")
+    assert not validate_tokens(values)
 
 
 @pytest.mark.parametrize(
@@ -212,3 +259,40 @@ def test_archive_only_rejects_a_gpu_reservation_on_any_service():
     config = archive_only_compose()
     config["services"]["ocr-api"]["read_only"] = False
     assert validate_compose(config, archive_only=True)
+
+
+@pytest.mark.parametrize(
+    "uid,gid,mode,valid",
+    [
+        (1001, 1001, 0o600, False),
+        (0, 0, 0o400, False),
+        (1000, 1001, 0o400, True),
+        (1001, 1000, 0o640, True),
+        (1001, 1000, 0o600, False),
+        (1000, 1000, 0o644, False),
+        (1000, 1000, 0o040, False),
+        (1000, 1000, 0o640, True),
+    ],
+)
+def test_gpu_secret_posix_container_can_read(uid, gid, mode, valid):
+    from types import SimpleNamespace
+    from scripts.verify_token_config import _private_posix
+
+    assert (
+        _private_posix(SimpleNamespace(st_mode=mode, st_uid=uid, st_gid=gid)) is valid
+    )
+
+
+def test_group_secret_rejects_build_sources(tmp_path, monkeypatch):
+    from scripts import verify_token_config as verifier
+
+    monkeypatch.setattr(
+        verifier, "__file__", str(tmp_path / "scripts" / "verify_token_config.py")
+    )
+    monkeypatch.setattr(verifier, "_private_file", lambda *args: True)
+    path = tmp_path / "ocr-mcp-server" / "ocr_mcp" / "secret"
+    path.parent.mkdir(parents=True)
+    path.write_text("test-only-value")
+    assert validate_tokens(
+        configured(OCR_GPU_DEVICES="0,2", OCR_GPU_INTERNAL_SECRET_FILE=str(path))
+    )

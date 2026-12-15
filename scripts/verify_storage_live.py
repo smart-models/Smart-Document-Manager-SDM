@@ -352,7 +352,13 @@ class Verification:
             require(len(blob) == artifact["size"], "Artifact size differs")
             blobs[artifact["name"]] = blob
         require(
-            not any(name.startswith("input.") for name in blobs),
+            # Unnamed uploads produce input.md. An original uses the
+            # detected upload extension, e.g. input.png or input.pdf.
+            not any(
+                name.startswith("input.")
+                and (not name.endswith(".md") or data == source)
+                for name, data in blobs.items()
+            ),
             "Original unexpectedly stored",
         )
         # The whole-document Markdown is the only ``.md`` at the archive root.

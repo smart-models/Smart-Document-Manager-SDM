@@ -101,3 +101,51 @@ def test_manifest_hashes_match_preserved_fixtures_and_bundled_font():
         hashlib.sha256((root / font["license"]).read_bytes()).hexdigest()
         == font["license_sha256"]
     )
+
+
+def test_gpu_documents_are_generated_and_manifested(tmp_path):
+    from ocrserver.pdf_utils import rasterize_pdf
+
+    root = Path(generate.__file__).parent
+    shipped = generate.load_ground_truth(root / "ground_truth.json")
+    generated = generate.generate_calibration_set(tmp_path)
+    assert (root / "ground_truth.json").read_bytes() == (
+        tmp_path / "ground_truth.json"
+    ).read_bytes()
+    docs = [item for item in shipped if item.gpu_only]
+    assert [item.name for item in docs] == ["field_report", "operations_bulletin"]
+    assert docs == [item for item in generated if item.gpu_only]
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    paths = {entry["path"] for entry in manifest["fixtures"]["files"]}
+    assert {item.path for item in shipped} <= paths
+    for item in docs:
+        assert item.kind == "pdf"
+        # Multi-line paragraphs should exercise sustained decoding across
+        # independent regions, not just the overhead of many small crops.
+        assert len(item.ground_truth) >= 2700
+        assert len(item.ground_truth.splitlines()) >= 40
+        pages = rasterize_pdf((root / item.path).read_bytes(), dpi=100)
+        assert len(pages) == 1
+        with pages[0] as page:
+            assert page.size == (800, 1100)
+            assert page.convert("L").getextrema()[0] < 50
+
+
+def test_invalid_gpu_fixture_flag_is_rejected(tmp_path):
+    (tmp_path / "a.pdf").write_bytes(b"fixture")
+    path = tmp_path / "ground_truth.json"
+    path.write_text(
+        json.dumps(
+            [
+                dict(
+                    name="a",
+                    kind="pdf",
+                    path="a.pdf",
+                    ground_truth="a",
+                    gpu_only="false",
+                )
+            ]
+        )
+    )
+    with pytest.raises(ValueError, match="gpu_only"):
+        generate.load_ground_truth(path)
