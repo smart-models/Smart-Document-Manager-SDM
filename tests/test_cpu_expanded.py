@@ -4,12 +4,21 @@ import hashlib
 import struct
 import sys
 from concurrent.futures import Future
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from benchmarks.cpu import expanded
+
+
+def test_comparison_recipe_builds_the_original_projector():
+    guide = (Path(__file__).parents[1] / "benchmarks/README.md").read_text(
+        encoding="utf-8"
+    )
+    builds = [line for line in guide.splitlines() if "-t sdm-cpu-server " in line]
+    assert builds and all("--target cpu-control " in line for line in builds)
 
 
 def _digest(data):

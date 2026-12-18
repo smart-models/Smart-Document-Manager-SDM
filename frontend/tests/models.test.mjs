@@ -479,6 +479,19 @@ test("spotting pairs mixed labels in API order and skips invalid legacy rectangl
   ]);
 });
 
+test("spotting keeps labels aligned when the API drops unlabelled regions", () => {
+  const loc = [10, 20, 30, 20, 30, 40, 10, 40].map(v => `<|LOC_${v}|>`).join("");
+  const data = {
+    task: "spotting", spotting_input_size: [100, 100],
+    result: `left [[1,2,3,4]]\n[[5,6,7,8]]\nright\n${loc}${loc}`,
+    boxes: [[1, 2, 3, 4], [10, 20, 30, 40]],
+  };
+  assert.deepEqual(spottingBlocks(data, { width: 100, height: 100 }), [
+    { type: "text", content: "left", order: 1, bbox: [1, 2, 3, 4] },
+    { type: "text", content: "right", order: 2, bbox: [1, 2, 3, 4] },
+  ]);
+});
+
 test("spotting clips padded boxes without changing the download or older responses", () => {
   const size = { width: 80, height: 60 };
   const data = { task: "spotting", result: "", boxes: [[10, 4, 90, 60]] };

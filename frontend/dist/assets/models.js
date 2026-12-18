@@ -307,7 +307,7 @@ export function spottingRegions(result, inputSize) {
         return (xs[k] - x) * (ys[l] - ys[j]) - (ys[k] - ys[j]) * (xs[l] - x);
       });
       if (!turns.every(v => v > 0) && !turns.every(v => v < 0)) continue;
-      regions.push({ text, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] });
+      regions.push({ text: i === 0 ? text : "", box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] });
     }
     coords = [];
   };
@@ -348,6 +348,8 @@ export function spottingBlocks(data, size) {
       return box[axis + 2] > edge && box[axis] < units - edge;
     }));
   }
+  // The API keeps orphan coordinates in the raw text but omits their boxes.
+  if (boxes.length < regions.length) regions = regions.filter(region => region.text);
   // Older payloads can have leading pixel boxes without matching text markers.
   const unlabeled = boxes.length - regions.length;
   const upscaled = !input && lengths?.every(n => n < 1500);

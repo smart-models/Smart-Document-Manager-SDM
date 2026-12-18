@@ -690,10 +690,17 @@ async def test_disabled_parity_cors_headers_and_openapi():
     assert not response.json()["warnings"]
     assert response.json()["pages"][0]["markdown"] == "# Fixture"
     assert "X-OCR-Archive-Key" in response.headers["access-control-expose-headers"]
+    storage_headers = {"X-OCR-Storage-Status", "X-OCR-Job-Id", "X-OCR-Archive-Key"}
     for path in ("/parse", "/ocr", "/parse/chunks"):
-        assert set(
-            app.openapi()["paths"][path]["post"]["responses"]["200"]["headers"]
-        ) == {"X-OCR-Storage-Status", "X-OCR-Job-Id", "X-OCR-Archive-Key"}
+        headers = app.openapi()["paths"][path]["post"]["responses"]["200"]["headers"]
+        if path == "/parse/chunks":
+            assert set(headers) == storage_headers | {"X-OCR-Scope"}
+            assert set(headers["X-OCR-Scope"]["schema"]["enum"]) == {
+                "page_prefix",
+                "complete_document",
+            }
+        else:
+            assert set(headers) == storage_headers
 
 
 async def test_capture_failure_preserves_success(monkeypatch):

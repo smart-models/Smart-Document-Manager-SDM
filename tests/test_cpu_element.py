@@ -146,6 +146,11 @@ def test_spotting_grid_tracks_upright_original_after_exif():
             True,
         ),
         ("[[854,462,1708,924]]", [], True),
+        (
+            "[[480,270,640,390]]\nok[[720,420,840,500]]",
+            [[720, 420, 840, 500]],
+            True,
+        ),
         ("label", [], True),
         ("", [], False),
     ],

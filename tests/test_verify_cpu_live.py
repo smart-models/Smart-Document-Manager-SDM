@@ -437,6 +437,50 @@ def test_planned_grid_never_proves_reread():
         assert not passes()
 
 
+def test_form_check_requires_an_accepted_reread_in_processor_order():
+    first, reread, form = "first:0:1:0", "reread:0:0", "form_check:0:0"
+    grids = {first: 200, reread: 1600, form: 500}
+    check = dict(
+        event=reread,
+        source=first,
+        kind="cut_repetition",
+        decision="kept",
+        original_tokens=200,
+        sent_tokens=1600,
+    )
+    followup = dict(
+        check, event=form, kind="form_check", isolated=True, sent_tokens=500
+    )
+
+    def passes(parent=check, offsets=(0, 100, 200)):
+        keys = [first, reread, form] if parent else [first, form]
+        page = dict(
+            index=0,
+            expected=sorted(keys),
+            events=dict.fromkeys(keys, "stop"),
+            blocks=dict.fromkeys(keys, 0),
+            grids={k: grids[k] for k in keys},
+            offsets=dict(zip(keys, offsets, strict=True)),
+            checks=[parent, followup] if parent else [followup],
+        )
+        row = dict(
+            id="one",
+            route="/parse",
+            pages=[page],
+            batches=[
+                dict(stage=s, indices=[0]) for s in ("admitted", "sent", "completed")
+            ],
+        )
+        return verify_trace(row, "one", "/parse", 1) == (True, True)
+
+    assert passes()
+    assert not passes(None, (0, 200))
+    assert not passes(dict(check, decision="rejected"))
+    assert not passes(dict(check, kind="low_density"))
+    assert not passes(offsets=(0, 200, 100))
+    assert not passes(offsets=(100, 0, 200))
+
+
 def test_evaluate_only_preserves_measurements(tmp_path, monkeypatch):
     from scripts import verify_cpu_live as live
     import hashlib
@@ -686,6 +730,37 @@ def test_preserve_evaluation_history(tmp_path, closed_run, monkeypatch):
     assert (passed / "decisione.md").read_bytes() == (
         tmp_path / "decisione.md"
     ).read_bytes()
+
+
+@pytest.mark.parametrize("side", ["cpu", "gpu"])
+@pytest.mark.parametrize("value", [100, 10**400], ids=["percent", "overflow"])
+def test_campaign_rejects_out_of_range_teds(closed_run, side, value):
+    from scripts import verify_cpu_live as live
+
+    _, rows, protocol, evidence = closed_run
+    if side == "gpu":
+        protocol["gpu"] = dict(protocol["gpu"], table=value)
+    else:
+        evidence["cpu"] = dict(evidence["cpu"], table=value)
+    assert "Invalid TEDS" in live.campaign_errors(protocol, evidence, rows)
+
+
+def test_null_completion_replaces_stale_go(tmp_path, closed_run):
+    from scripts import verify_cpu_live as live
+
+    argv, rows, _, _ = closed_run
+    rows[0]["complete"] = None
+    (tmp_path / "risultati.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in rows)
+    )
+    assert live.main(argv) == 1
+    failed = tmp_path / "valutazioni/0002"
+    assert json.loads((failed / "manifest.json").read_bytes())["exit"] == 1
+    for folder in (failed, tmp_path):
+        assert (folder / "decisione.md").read_text().startswith("# NO GO")
+        report = json.loads((folder / "valutazione.json").read_bytes())
+        assert report["complete"] == len(rows) - 1
+        assert "Incomplete calibration" in report["errors"]
 
 
 def test_evidence_cannot_replay_another_run(tmp_path, closed_run):

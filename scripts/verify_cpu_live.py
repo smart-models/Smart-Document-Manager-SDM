@@ -19,6 +19,7 @@ import httpx
 import pypdfium2
 
 from benchmarks.cpu.protocol import complete_parse
+from benchmarks.cpu.quality import valid_teds
 from ocrserver.cpu_evidence import grid_tokens
 from ocrserver.cpu_trace import generations_ok
 from ocrserver.element_ocr import TASK_PROMPTS, max_pixels_for_task
@@ -204,8 +205,10 @@ def verify_trace(row, key, route, pages):
                 640 if first else 2560
             ):
                 checks = False
-        if Counter(c.get("event") for c in page["checks"]) != Counter(required):
+        by_event = {c.get("event"): c for c in page["checks"]}
+        if set(by_event) != required or len(page["checks"]) != len(required):
             checks = False
+            continue
         for check in page["checks"]:
             event, source = check.get("event"), check.get("source")
             if (
@@ -220,6 +223,20 @@ def verify_trace(row, key, route, pages):
                 or not _check(check)
             ):
                 checks = False
+                continue
+            if check["kind"] == "form_check":
+                reread = f"reread:{index}:{blocks[event]}"
+                parent = by_event.get(reread, {})
+                offsets = page.get("offsets", {})
+                order = [offsets.get(k) for k in (source, reread, event)]
+                if (
+                    parent.get("source") != source
+                    or parent.get("kind") != "cut_repetition"
+                    or parent.get("decision") != "kept"
+                    or not all(type(n) is int for n in order)
+                    or not 0 <= order[0] < order[1] < order[2]
+                ):
+                    checks = False
     return True, checks
 
 
@@ -345,6 +362,9 @@ def campaign_errors(protocol, evidence, rows):
         "real5",
     ):
         a, b = reference.get(task), scores.get(task)
+        if task == "table" and not (valid_teds(a) and valid_teds(b)):
+            errors.append("Invalid TEDS")
+            continue
         if not all(
             type(x) in (float, int) and math.isfinite(x) and x >= 0 for x in (a, b)
         ):
@@ -821,6 +841,7 @@ def main(argv=None):
     except (
         OSError,
         ValueError,
+        OverflowError,
         TypeError,
         KeyError,
         AttributeError,
@@ -832,7 +853,7 @@ def main(argv=None):
         dict(
             engine="llama.cpp",
             attempts=len(rows),
-            complete=sum(r["complete"] for r in rows),
+            complete=sum(r.get("complete") is True for r in rows),
             errors=errors,
         ),
         indent=2,

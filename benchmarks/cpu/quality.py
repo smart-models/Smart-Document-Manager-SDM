@@ -101,6 +101,11 @@ def score_spotting(text, reference, *, size, prepared_size=None, padding=None):
     )
 
 
+def valid_teds(score):
+    """TEDS is a normalized similarity, including both endpoints."""
+    return type(score) in (float, int) and 0 <= score <= 1
+
+
 def score_element(task, text, reference, *, size=None, table_score=None):
     """Apply identical criteria to the candidate and stored GPU response."""
     if task == "spotting" and size:
@@ -117,7 +122,7 @@ def score_element(task, text, reference, *, size=None, table_score=None):
         return _chart(cleaned, reference)
     if task == "table" and table_score:
         score = table_score(cleaned, reference["html"])
-        if not 0 <= score <= 1:
+        if not valid_teds(score):
             raise ValueError("Invalid TEDS")
         return dict(teds=score)
     raise ValueError("Missing task or required evaluator input")
@@ -170,6 +175,8 @@ def compare_task(task, expected, rows, *, timeout):
         if task in ("ocr", "seal"):
             return sum(s["errors"] / s["characters"] for s in scores) / len(scores)
         if task == "table":
+            if not all(valid_teds(s.get("teds")) for s in scores):
+                raise ValueError("Invalid TEDS")
             return sum(s["teds"] for s in scores) / len(scores)
         return sum(s["matches"] for s in scores)
 

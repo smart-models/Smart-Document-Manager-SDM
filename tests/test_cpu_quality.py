@@ -1,8 +1,28 @@
 """Diagnostic scores for paired CPU and GPU recognition on development crops."""
 
+from pathlib import Path
+
 import pytest
 
 from benchmarks.cpu.quality import score_element
+
+
+def test_spotting_skill_example_maps_padded_regions_to_source_pixels():
+    from benchmarks.cpu.quality import score_spotting
+
+    skill = Path(__file__).parents[1] / "ocr-skill/smart-document-manager"
+    reference = (skill / "references/reference.md").read_text(encoding="utf-8")
+    assert "spotting_padding" in reference
+    assert "x / units * (width + 2 * pad_x) - pad_x" in reference
+    assert "x = 420 on a 1680 px PNG maps to 127 px" in reference
+    score = score_spotting(
+        "A[[420,308,1680,616]]",
+        dict(text="A", quad_px=[[127, 201], [1696, 201], [1696, 727], [127, 727]]),
+        size=(1696, 928),
+        prepared_size=(1680, 924),
+        padding=(594, 325),
+    )
+    assert score["iou"] == 1
 
 
 def test_spotting_padding_maps_both_coordinate_systems():
@@ -85,6 +105,16 @@ def _row(task, name, candidate, baseline):
         score=candidate,
         base=baseline,
     )
+
+
+@pytest.mark.parametrize("side", ["score", "base"])
+def test_table_comparison_rejects_invalid_teds_before_averaging(side):
+    from benchmarks.cpu.quality import compare_task
+
+    rows = [_row("table", name, {"teds": 0.5}, {"teds": 0.5}) for name in "ab"]
+    rows[0][side]["teds"] = 1.5
+    with pytest.raises(ValueError, match="Invalid TEDS"):
+        compare_task("table", {"a", "b"}, rows, timeout=600)
 
 
 def test_diagnostics_separate_coverage_from_quality_and_use_macro_cer():

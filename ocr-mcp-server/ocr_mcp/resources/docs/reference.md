@@ -282,12 +282,15 @@ Recognition returns `result`, `task`, `boxes`, `model_name`,
 `processing_time_ms`, `warnings`. `boxes` is null except for spotting; an empty
 list with empty text means no regions were detected. Spotting keeps raw
 `<|LOC_n|>` tokens in `result`. The `boxes` array lists legacy rectangles in
-PNG pixels first and then LOC envelopes in normalised 0–1000 units. To map
-legacy pixels to the upright image, multiply x by the original width divided
-by the sent PNG width, and y by the corresponding height ratio. The optional
-`spotting_input_size` gives the sent PNG dimensions as `[width, height]`.
-For LOC divide by 1000 on each axis before multiplying by the original
-dimensions. Missing, malformed or partial coordinates produce
+PNG pixels first and then LOC envelopes in normalised 0–1000 units.
+Use the upright original dimensions and the per-side margins
+`spotting_padding` (`[pad_x, pad_y]` in original pixels, zero if absent).
+Map each x coordinate with `x / units * (width + 2 * pad_x) - pad_x`
+and clip to [0, width]. For y, use height and pad_y and clip to [0, height].
+For LOC, units is 1000 on both axes. For legacy rectangles, use the
+corresponding sent PNG dimension from `spotting_input_size` (`[width, height]`).
+For example, x = 420 on a 1680 px PNG maps to 127 px on a 1696 px original
+with 594 px of padding on each side. Missing, malformed or partial coordinates produce
 `spotting_invalid_coordinates` or `spotting_incomplete_coordinates`.
 
 `generation_truncated` means vLLM stopped at its token limit: the partial

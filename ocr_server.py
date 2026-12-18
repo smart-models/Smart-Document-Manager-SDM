@@ -2098,7 +2098,15 @@ def create_app(
         )
         for path in ("/parse", "/ocr", "/parse/chunks"):
             success = schema["paths"][path]["post"]["responses"]["200"]
-            success["headers"] = STORAGE_HEADERS
+            success["headers"] = STORAGE_HEADERS.copy()
+            if path == "/parse/chunks":
+                success["headers"]["X-OCR-Scope"] = {
+                    "description": "Extent of the document represented by the chunks.",
+                    "schema": {
+                        "type": "string",
+                        "enum": ["page_prefix", "complete_document"],
+                    },
+                }
         if auth_tokens:
             schemes = schema.setdefault("components", {}).setdefault(
                 "securitySchemes", {}

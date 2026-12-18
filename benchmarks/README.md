@@ -165,7 +165,7 @@ network and fresh container name, then remove just those test resources.
 
 ```bash
 docker build -f Dockerfile.cpu --target cpu-trial -t sdm-cpu-trial .
-docker build -f Dockerfile.cpu --target cpu-server -t sdm-cpu-server .
+docker build -f Dockerfile.cpu --target cpu-control -t sdm-cpu-server .
 docker network create --internal sdm-cpu-test
 docker run -d --name sdm-cpu-model --network sdm-cpu-test --network-alias ocr-cpu-vl \
   --read-only --tmpfs /tmp:mode=1777,size=512m --cap-drop ALL \

@@ -31,7 +31,8 @@ SPOTTING_MAX_PIXELS = 2048 * 28 * 28
 _BOX_RE = re.compile(
     r"\[\[(\d+(?:\.\d+)?),\s*(\d+(?:\.\d+)?),\s*(\d+(?:\.\d+)?),\s*(\d+(?:\.\d+)?)\]\]"
 )
-_LOC_RE = re.compile(r"<\|LOC_(\d+)\|>")
+_LOC_RE = re.compile(r"<\|LOC_(?P<loc>\d+)\|>")
+_SPOTTING_TOKEN = re.compile(rf"{_BOX_RE.pattern}|{_LOC_RE.pattern}")
 # PaddleOCR-VL 1.8 adds <|TEXT_START|> and <|TEXT_END|> to its vocabulary
 # (added_tokens.json). They delimit recognized text in the model's protocol and
 # are never document content.
@@ -190,66 +191,60 @@ def parse_spotting_for_image(
 
     label = spotting_text(text)
     invalid = len(re.findall(r"\[\[\s*[+-]?\d|<\|LOC_", label))
-    for match in _BOX_RE.finditer(text):
-        box = [float(match[i]) for i in range(1, 5)]
-        if (
-            all(math.isfinite(v) for v in box)
-            and box[0] < box[2]
-            and box[1] < box[3]
-            and (size is None or (box[2] <= size[0] and box[3] <= size[1]))
-            and (size is None or intersects(box, size))
-        ):
-            boxes.append(box)
-        else:
-            invalid += 1
+    legacy = []
     incomplete = 0
 
-    def append_sequence(coords: list[float]) -> None:
-        nonlocal incomplete, invalid
-        incomplete += len(coords) % 8
-        for i in range(0, len(coords) - len(coords) % 8, 8):
-            if not all(math.isfinite(v) and 0 <= v <= 1000 for v in coords[i : i + 8]):
-                invalid += 1
-                continue
-            xs = coords[i : i + 8 : 2]
-            ys = coords[i + 1 : i + 8 : 2]
-            # A convex text quad turns strictly in one direction at every corner.
-            turns = [
-                (xs[k - 1] - xs[k - 2]) * (ys[k] - ys[k - 1])
-                - (ys[k - 1] - ys[k - 2]) * (xs[k] - xs[k - 1])
-                for k in range(4)
-            ]
-            if min(turns) <= 0 <= max(turns):
-                invalid += 1
-                continue
-            box = [min(xs), min(ys), max(xs), max(ys)]
-            if intersects(box, (1000, 1000)):
-                boxes.append(box)
-            else:
-                invalid += 1
+    def quad_box(coords: list[float]) -> list[float] | None:
+        if not all(0 <= v <= 1000 for v in coords):
+            return None
+        xs, ys = coords[::2], coords[1::2]
+        # A convex text quad turns strictly in one direction at every corner.
+        turns = [
+            (xs[k - 1] - xs[k - 2]) * (ys[k] - ys[k - 1])
+            - (ys[k - 1] - ys[k - 2]) * (xs[k] - xs[k - 1])
+            for k in range(4)
+        ]
+        if min(turns) <= 0 <= max(turns):
+            return None
+        box = [min(xs), min(ys), max(xs), max(ys)]
+        return box if intersects(box, (1000, 1000)) else None
 
     coords: list[float] = []
     last_end = 0
-    for match in _LOC_RE.finditer(text):
-        if text[last_end : match.start()].strip():
-            append_sequence(coords)
-            coords = []
-        coords.append(float(match[1]))
+    for match in _SPOTTING_TOKEN.finditer(text):
+        gap = text[last_end : match.start()].strip()
         last_end = match.end()
-    append_sequence(coords)
-    if size is not None:
-        if boxes and not label:
-            return [], incomplete, invalid + len(boxes)
-        if label and not (boxes or incomplete or invalid):
-            invalid = 1
-        if boxes and not (incomplete or invalid):
-            # A label may wrap onto the next line's coordinate sequence.
-            lines = [line.strip() for line in text.splitlines() if line.strip()]
-            for i, line in enumerate(lines):
-                if line.endswith(("|>", "]]")) and (
-                    _LOC_RE.search(line) or _BOX_RE.search(line)
-                ):
-                    continue
-                if i + 1 == len(lines) or spotting_text(lines[i + 1]):
+        rectangle = match["loc"] is None
+        if coords and (gap or rectangle):
+            incomplete += len(coords)
+            coords = []
+        if not coords:
+            # Only the last nonempty line before this region can label it.
+            labelled = size is None or bool(gap)
+            if size is not None and gap:
+                invalid += sum(bool(line.strip()) for line in gap.splitlines()) - 1
+        if rectangle:
+            box = [float(match[i]) for i in range(1, 5)]
+            if (
+                labelled
+                and all(math.isfinite(v) for v in box)
+                and box[0] < box[2]
+                and box[1] < box[3]
+                and (size is None or (box[2] <= size[0] and box[3] <= size[1]))
+                and (size is None or intersects(box, size))
+            ):
+                legacy.append(box)
+            else:
+                invalid += 1
+        else:
+            coords.append(float(match["loc"]))
+            if len(coords) == 8:
+                quad = quad_box(coords) if labelled else None
+                if quad:
+                    boxes.append(quad)
+                else:
                     invalid += 1
-    return boxes, incomplete, invalid
+                coords = []
+    if size is not None and not invalid and text[last_end:].strip():
+        invalid += 1
+    return legacy + boxes, incomplete + len(coords), invalid
