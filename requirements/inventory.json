@@ -20,5 +20,12 @@
     "lock": "vllm-py312-linux.txt",
     "sha256": "f5477eca645835a5db2dd8feca6c9815ebdf4260985fd3079d7e73e409d80e44",
     "base_image": "vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34"
+  },
+  "cpu": {
+    "image": "ocr-api:cpu",
+    "image_id": "sha256:5d608f1ebe76974093c4562329b9feef1bed32cdd0ffc6c36426c58c05a2c24c",
+    "python": "3.11.16",
+    "lock": "cpu-py311-linux.txt",
+    "sha256": "f82f9ca751c88882de8088ff19c57705356b7d4553500af45fb0cc982026532d"
   }
 }

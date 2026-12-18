@@ -13,6 +13,7 @@ from pydantic import (
     ConfigDict,
     Field,
     FiniteFloat,
+    PositiveInt,
     StrictBool,
     field_validator,
     model_serializer,
@@ -287,8 +288,10 @@ class ParseResponse(BaseModel):
     json_rag: dict | None = Field(
         default=None,
         description=(
-            "Qdrant bulk-ingest file {chunks, metadata}; null unless json_rag "
-            "was requested or when building it failed (json_rag_failed)."
+            "Qdrant bulk-ingest file {chunks, metadata}. Null if unrequested, "
+            "if recognition was truncated or unverified (json_rag_incomplete_ocr), "
+            "or if export failed (json_rag_failed). Failed and unprocessed pages "
+            "are listed in metadata for recovery (metadata.partial_ocr=true)."
         ),
     )
 
@@ -304,6 +307,23 @@ class OcrResponse(BaseModel):
             "Spotting boxes [x1,y1,x2,y2]. LOC quadrilaterals become "
             "axis-aligned envelopes in normalized 0-1000 units, not image pixels. "
             "Legacy numeric rectangles retain their original coordinate values."
+        ),
+    )
+    spotting_input_size: tuple[PositiveInt, PositiveInt] | None = Field(
+        default=None,
+        exclude_if=lambda size: size is None,
+        description=(
+            "Width and height of the PNG sent for spotting, in pixels. "
+            "Scale legacy rectangles from these dimensions to the padded canvas. "
+            "LOC coordinates always use 0-1000 units."
+        ),
+    )
+    spotting_padding: tuple[PositiveInt, PositiveInt] | None = Field(
+        default=None,
+        exclude_if=lambda pad: pad is None,
+        description=(
+            "Horizontal and vertical margins per side in upright source pixels. "
+            "Scale to the padded canvas, subtract the margins, then clip to source."
         ),
     )
     model_name: str = MODEL_NAME
@@ -648,7 +668,13 @@ class ChunkRequest(ChunkLabels):
 
     parsed_document: ParsedDocument
     options: ChunkOptions
-    accept_truncated: bool = False
+    accept_truncated: bool = Field(
+        default=False,
+        description=(
+            "Accept a page prefix only. Incomplete recognition returns "
+            "HTTP 422 incomplete_ocr."
+        ),
+    )
 
 
 class ParseChunksJsonRequest(ChunkLabels):

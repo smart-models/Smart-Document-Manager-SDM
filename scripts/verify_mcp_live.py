@@ -17,6 +17,11 @@ from ocr_mcp.config import ConfigError, parse_api_tokens
 from ocr_mcp.resources.docs import DOC_RESOURCES
 from ocr_mcp.tool_map import RESOURCE_ONLY_ROUTES, TOOL_ROUTES
 
+if __package__:
+    from .stack_core import live_timeout
+else:
+    from stack_core import live_timeout
+
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_PROMPTS = {"ocr_extract_document", "ocr_diagnose", "ocr_prepare_rag"}
 
@@ -46,15 +51,16 @@ def live_configuration(
 async def main() -> None:
     """Verify live MCP inventory, resources, inference and diagnostic workflows."""
     token, url = live_configuration()
+    timeout = live_timeout({**dotenv_values(ROOT / ".env"), **os.environ}, mcp=True)
     report = {}
     async with (
         httpx2.AsyncClient(
             headers={"Authorization": f"Bearer {token}"},
-            timeout=660,
+            timeout=timeout,
         ) as http,
         Client(
             streamable_http_client(url, http_client=http),
-            read_timeout_seconds=660,
+            read_timeout_seconds=timeout,
         ) as client,
     ):
         report["tools"] = sorted(

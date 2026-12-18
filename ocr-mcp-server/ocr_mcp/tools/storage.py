@@ -11,7 +11,7 @@ from mcp_types import ImageContent
 
 from ocr_mcp.context import ToolContext
 from ocr_mcp.errors import error_result
-from ocr_mcp.formatting import StructuredToolResult, bullet, render
+from ocr_mcp.formatting import StructuredToolResult, bullet, partial_reasons, render
 from ocr_mcp.guardrails import require_archive_confirm, require_file_confirm
 from ocr_mcp.inputs_storage import (
     DeleteStorageArchiveInput,
@@ -104,6 +104,14 @@ def _download_rows(payload: dict) -> list[str]:
 
 def _archive_rows(payload: dict) -> list[str]:
     rows = [bullet("Prefix", payload.get("prefix"))]
+    reasons = partial_reasons(payload["manifest"])
+    if reasons:
+        rows.append(
+            bullet(
+                "Partial OCR — do not index as a complete document",
+                ", ".join(sorted(reasons)),
+            )
+        )
     files = payload.get("files", [])
     if files:
         rows.append(f"\n## Files ({len(files)})")
@@ -121,9 +129,10 @@ def _list_rows(payload: dict) -> list[str]:
         rows.append(bullet("Skipped archives", payload["skipped_archives"]))
     for item in items:
         source = f" — source {item['input_key']}" if item.get("input_key") else ""
+        status = " — Partial OCR" if partial_reasons(item) else ""
         rows.append(
             f"- {item.get('filename')} — {item.get('kind')} — "
-            f"{item.get('total_bytes')} bytes{source}"
+            f"{item.get('total_bytes')} bytes{source}{status}"
         )
     return rows
 

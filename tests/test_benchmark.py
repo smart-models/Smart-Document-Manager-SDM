@@ -429,6 +429,77 @@ async def test_failed_page_in_http_200_is_retried(benchmark_env, monkeypatch):
     assert benchmark.summarize_run(Path(args.output_dir))["successful"] == 0
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        "generation_truncated",
+        "generation_unverified",
+        "page_failed",
+        "pages_truncated",
+        "pages_unprocessed",
+        "spotting_invalid_coordinates",
+        "spotting_incomplete_coordinates",
+        "layout_low_confidence",
+    ],
+)
+async def test_incomplete_generation_is_never_reusable(tmp_path, code):
+    complete = code == "layout_low_confidence"
+    payload = {"pages": [{"page": 1, "markdown": "ok"}], "warnings": [{"code": code}]}
+    sample = _samples(tmp_path, 1)[0]
+    sample.image_path.write_bytes(b"image")
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json=payload))
+    async with httpx.AsyncClient(transport=transport) as client:
+        record, body = await benchmark._request_sample(
+            client, asyncio.Semaphore(1), "http://api", sample, 30
+        )
+    assert body == payload
+    assert benchmark.page_counts(body, 1) == (1, True)
+    assert (record["error"] is None) is complete
+
+    (tmp_path / "predictions").mkdir()
+    (tmp_path / "responses").mkdir()
+    record["error"] = None  # Persistence must check the payload independently.
+    benchmark._persist_sample(tmp_path, record, body)
+    assert record["completed"] is complete
+
+    # Older runs could mark partial results complete with matching hashes.
+    prediction = tmp_path / "predictions/page-0.md"
+    response = tmp_path / "responses/page-0.json"
+    prediction.write_text("ok")
+    response.write_text(json.dumps(body))
+    record.update(
+        completed=True,
+        prediction_sha256=benchmark._sha256(prediction),
+        response_sha256=benchmark._sha256(response),
+    )
+    assert benchmark._sample_completed(tmp_path, record) is complete
+    (tmp_path / "run.json").write_text('{"selected": 1}')
+    (tmp_path / "requests.jsonl").write_text(json.dumps(record))
+    assert summarize_run(tmp_path)["successful"] == int(complete)
+    legacy = {"image": sample.image_name, "status": 200, "elapsed_seconds": 1}
+    (tmp_path / "requests.jsonl").write_text(json.dumps(legacy))
+    assert summarize_run(tmp_path)["successful"] == int(complete)
+
+
+@pytest.mark.parametrize("warnings", [None, {}, [None], [{}], [{"code": []}]])
+def test_invalid_warnings_cannot_prove_completion(warnings):
+    payload = {"pages": [{"page": 1, "markdown": "ok"}], "warnings": warnings}
+    assert benchmark._payload_error(payload)
+
+
+@pytest.mark.parametrize("ids", [(2,), (1, 1), (1, 2), (True,), (None,)])
+def test_legacy_sample_must_still_cover_original_page(tmp_path, ids):
+    payload = {"pages": [{"page": i, "markdown": "ok"} for i in ids]}
+    record = {"image": "x.png", "status": 200}
+    (tmp_path / "predictions").mkdir()
+    (tmp_path / "responses").mkdir()
+    (tmp_path / "predictions/x.md").write_text("\n\n".join(["ok"] * len(ids)))
+    (tmp_path / "responses/x.json").write_text(json.dumps(payload))
+    assert not benchmark._sample_completed(tmp_path, record)
+    benchmark._persist_sample(tmp_path, record, payload)
+    assert not record["completed"]
+
+
 def test_interrupted_artifact_pair_cannot_mark_completion(tmp_path, monkeypatch):
     (tmp_path / "predictions").mkdir()
     (tmp_path / "responses").mkdir()

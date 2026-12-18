@@ -16,6 +16,7 @@ from ocr_mcp.formatting import (
     StructuredToolResult,
     bullet,
     pages_text,
+    partial_reasons,
     render,
 )
 from ocr_mcp.inputs import ParseDocumentInput, RecognizeImageInput, source_body
@@ -117,6 +118,18 @@ def _parse_rows(payload: dict) -> list[str]:
 
 def _ocr_rows(payload: dict) -> list[str]:
     rows = [bullet("Task", payload["task"]), payload["result"]]
+    if size := payload.get("spotting_input_size"):
+        rows.append(bullet("Spotting input", f"{size[0]} × {size[1]} px"))
+    if pad := payload.get("spotting_padding"):
+        rows.append(
+            bullet("Margin on each side (source pixels)", f"x={pad[0]}, y={pad[1]}")
+        )
+    if (
+        payload["task"] == "spotting"
+        and not payload.get("boxes")
+        and not payload["result"].strip()
+    ):
+        rows.append("No regions detected.")
     if payload.get("boxes") is not None:
         rows.append(bullet("Boxes", json.dumps(payload["boxes"])))
     return rows + _warnings(payload)
@@ -168,6 +181,7 @@ def register(mcp: MCPServer, ctx: ToolContext) -> None:
                 json_rag (bool): also return the structural RAG export;
                     default false.
                 response_format (str): MCP markdown (default) or json display.
+            mcp_ctx: Injected MCP context for progress notifications.
 
         Returns:
             Markdown pages, errors and warnings, plus the complete structured
@@ -190,7 +204,8 @@ def register(mcp: MCPServer, ctx: ToolContext) -> None:
             geometry reports the server's page-straightening request and the
             layout estimates [roll_deg, quadrant_conf, shear_deg, kx, ky].
             usage counts content tokens of parsed blocks, not model inference;
-            json_rag is null unless requested.
+            json_rag is null unless requested. json_rag_incomplete_ocr means
+            no export was produced. Keep the recovered pages and report gaps.
             images are base64 figure crops, paired with image_names. A 200
             response may contain failed pages; inspect every error and warning.
 
@@ -235,17 +250,21 @@ def register(mcp: MCPServer, ctx: ToolContext) -> None:
                 if relay is not None:
                     await _stop(relay)
             validate_payload(payload, "/parse")
+            partial = partial_reasons(payload)
             pages = len(payload["pages"])
             if relay is not None and pages > last[0]:
                 # The last page often finishes between two polls.
                 with contextlib.suppress(Exception):
+                    state = "partial" if partial else "done"
                     await mcp_ctx.report_progress(
-                        pages, pages, f"done: {pages}/{pages} pages"
+                        pages, pages, f"{state}: {pages}/{pages} pages"
                     )
             return render(
                 payload,
                 params.response_format,
-                title="Parsed document",
+                title="Partial OCR — do not index as a complete document"
+                if partial
+                else "Parsed document",
                 rows=_parse_rows,
             )
         except Exception as exc:  # noqa: BLE001 - sanitize errors at the tool boundary
@@ -286,10 +305,15 @@ def register(mcp: MCPServer, ctx: ToolContext) -> None:
              "model_name": str, "processing_time_ms": float,
              "warnings": [{"code": str, "severity": str, "message": str,
                             "target": dict|null, "details": dict|null}]}
-            result remains the model's text (including HTML/LaTeX). boxes is
-            parsed only for spotting; it can be empty. Do not assume boxes
-            are pixel coordinates of the original image: spotting preprocesses
-            the image and forwards model coordinates without an inverse map.
+            result remains the model's text (including HTML/LaTeX).
+            Report generation_truncated, generation_unverified and
+            invalid or incomplete spotting coordinates as partial OCR. boxes is
+            parsed only for spotting. Empty text and boxes mean no regions
+            were detected. Scale legacy pixel rectangles from the optional
+            spotting_input_size [PNG width, height]. LOC uses 0–1000 units.
+            Both map to the upright canvas including optional spotting_padding
+            [x,y] per side in source pixels. Subtract the margins after scaling
+            and clip to the original image.
 
         Examples:
             Use when: converting a formula crop to LaTeX with task='formula'.
@@ -314,7 +338,9 @@ def register(mcp: MCPServer, ctx: ToolContext) -> None:
             return render(
                 payload,
                 params.response_format,
-                title="Image recognition",
+                title="Partial OCR — review recognition warnings"
+                if partial_reasons(payload)
+                else "Image recognition",
                 rows=_ocr_rows,
             )
         except Exception as exc:  # noqa: BLE001 - sanitize errors at the tool boundary

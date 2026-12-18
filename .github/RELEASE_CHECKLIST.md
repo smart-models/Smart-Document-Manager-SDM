@@ -114,6 +114,11 @@ the relevant check BLOCKED; never substitute a mock or an old run silently.
    (`--frontend` / `--no-frontend`). Save sanitized plans and results in
    `07-compose/`.
 
+   For CPU release, capture the Linux API inventory and SBOM and audit the
+   native server, base packages and model licences. Require equivalent GPU
+   results and a one-hour mixed run on a host without NVIDIA. Preserve the
+   test matrix and previous launch state.
+
 8. **Verify GPU startup, calibration and API live behaviour.** Start the stack
    on representative NVIDIA hardware through `stack.ps1` / `stack.sh` with
    authenticated local configuration. Run `python scripts/verify_autotune_live.py`,

@@ -14,7 +14,7 @@ import httpx
 from ocrserver import gpu_wire
 from ocrserver.engine_metrics import selection_digest, valid_counters
 from ocrserver.gpu_pool import DocumentPool, Report
-from ocrserver.metrics import VLLM_UP
+from ocrserver.metrics import BACKEND_UP, VLLM_UP
 from ocrserver.pdf_utils import BLOCK_MAX_PIXELS
 from ocrserver.pipeline_backend import to_bgr_ndarray
 from ocrserver.schemas import Block, PageGeometry
@@ -215,10 +215,14 @@ class GpuGroup:
 
     async def refresh(self):
         """Publish one consistent snapshot, including per-device model identity."""
-        started = time.monotonic()
+        probe_id = self.pool.begin_probe()
         states = await asyncio.gather(*(self._probe(i) for i in self.devices))
-        await self.pool.update(dict(zip(self.devices, states, strict=True)), started)
-        VLLM_UP.set(float(self.pool.stats["gpu_workers_ready"] > 0))
+        await self.pool.update(
+            dict(zip(self.devices, states, strict=True)), probe_id=probe_id
+        )
+        ready = float(self.pool.stats["gpu_workers_ready"] > 0)
+        VLLM_UP.set(ready)
+        BACKEND_UP.set(ready)
 
     async def poll(self):
         """Probe every worker independently, even during capacity loss."""

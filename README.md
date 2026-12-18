@@ -96,7 +96,18 @@ make a cloud-hosted agent private.
 ## 🚀 How do I start?
 
 Install Docker with Compose 2.24.4 or newer and Python 3.11 or newer on PATH.
-Make your NVIDIA GPU visible to Docker using NVIDIA Container Toolkit on
+For experimental CPU inference on Linux x86-64 with AVX2, configure the
+tokens and use `pwsh stack.ps1 up -CpuOnly -Wait` or
+`bash stack.sh up --cpu-only --wait`. Allow 8 GiB each for the model and API
+plus Docker overhead. See [CPU limitations](scripts/README.md#cpu-only-mode).
+
+**Check tables against the source before using their numbers.** Both CPU
+and NVIDIA can merge columns or omit a row even when every page completes.
+On a three-page form, both engines returned three columns instead of four
+at 200 DPI and missed one of 19 rows at 250 DPI. Check headings, row counts,
+amounts and totals. A higher DPI alone does not guarantee better results.
+
+For the default NVIDIA mode, make your NVIDIA GPU visible to Docker using NVIDIA Container Toolkit on
 Linux or Docker Desktop with the WSL 2 backend on Windows. vLLM requires
 compute capability 7.5 or higher. Check Paddle layout support for your GPU
 as well. Copy `.env.example` to `.env`, fill in the tokens and run the

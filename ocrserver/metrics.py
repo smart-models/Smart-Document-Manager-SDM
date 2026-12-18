@@ -60,6 +60,7 @@ ACTIVE_REQUESTS = Gauge(
     "ocr_active_requests",
     "Requests currently in-flight.",
 )
+BACKEND_UP = Gauge("ocr_backend_up", "1 when the selected inference backend is ready.")
 VLLM_UP = Gauge(
     "ocr_vllm_up",
     "1 if vLLM backend is reachable, 0 otherwise.",

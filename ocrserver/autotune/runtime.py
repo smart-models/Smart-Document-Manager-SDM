@@ -9,6 +9,7 @@ import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 from ocrserver.autotune.tiers import DEFAULT_MODEL_REPO, DEFAULT_MODEL_REVISION
+from ocrserver.config import cpu_mode
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +107,8 @@ def _read_file(env: Mapping[str, str]) -> dict:
 
 
 def _read_manifest(env):
+    if cpu_mode(env):
+        return {}
     if env.get("OCR_GPU_DEVICES") or env.get(
         "OCR_ARCHIVE_ONLY", ""
     ).strip().lower() in {"1", "true", "yes", "on"}:

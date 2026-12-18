@@ -51,7 +51,10 @@ async def require_healthy(ctx: ToolContext) -> None:
         # Checked before the status: an archive-only API is healthy and still
         # refuses OCR, and the fix is a different launch, not patience.
         raise ToolError(ARCHIVE_ONLY_REFUSAL)
-    if health.get("status") != "healthy":
+    if health.get("status") != "healthy" or health.get("backend_status") in (
+        "unreachable",
+        "disabled",
+    ):
         raise ToolError(
             "OCR backend unavailable — parsing and recognition are paused "
             "until /health reports healthy. Call ocr_check_health for "
@@ -79,7 +82,9 @@ def register(mcp: MCPServer, ctx: ToolContext) -> None:
         report degraded. With autotune.action='per_worker' all GPU workers
         must first be ready together. Afterwards one ready worker suffices.
         Use ocr_get_stats to check for reduced capacity. In archive_only
-        mode vllm='disabled' and inference tools refuse before any POST.
+        mode OCR is disabled. A CPU server reports inference_backend='llama.cpp'
+        and backend_status='reachable' when ready.
+        In archive_only mode vllm='disabled' and inference tools refuse before any POST.
         Storage, RAG on existing parses and Office tools remain available.
         This check runs no recognition.
 

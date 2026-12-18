@@ -5,6 +5,7 @@ import hashlib
 import re
 from dataclasses import dataclass
 
+from ..quality import partial_ocr
 from .canonical import canonical_hash
 from .errors import ChunkError
 from .types import Section, Source, Work, diagnostic
@@ -47,26 +48,51 @@ def _scope(pages, warnings, accept_truncated, explicit_scope):
             "OCR contains failed pages",
             details={"pages": failed},
         )
-    truncations = [
-        warning for warning in warnings if warning.get("code") == "pages_truncated"
-    ]
-    if (
-        truncations
-        and not accept_truncated
-        and not (explicit_scope and explicit_scope["origin"] == "explicit_max_pages")
-    ):
+    truncation = None
+    for warning in warnings:
+        code = warning["code"]
+        if code == "pages_truncated":
+            truncation = warning
+        elif partial_ocr([code], failed_page=False):
+            raise ChunkError(
+                "incomplete_ocr",
+                "OCR contains incomplete recognition",
+                details={"reason": code},
+            )
+    if explicit_scope:
+        accept_truncated = (
+            explicit_scope["kind"] == "page_prefix"
+            and explicit_scope["origin"] == "explicit_max_pages"
+        )
+    if truncation and not accept_truncated:
         raise ChunkError(
             "incomplete_ocr",
             "OCR truncation was not accepted",
             details={"reason": "pages_truncated"},
         )
+    details = (truncation or {}).get("details") or {}
+    selected = [page["page"] for page in pages]
+    # Only a full parse or a declared prefix promises contiguous pages from 1.
+    if truncation or (explicit_scope and explicit_scope["kind"] == "complete_document"):
+        expected = (
+            details.get("max_pages", len(selected))
+            if truncation
+            else explicit_scope["total_pages"]
+        )
+        if expected != len(selected) or any(
+            n != i for i, n in enumerate(sorted(selected), 1)
+        ):
+            raise ChunkError(
+                "incomplete_ocr",
+                "OCR does not cover the expected pages",
+                details={"reason": "missing_pages"},
+            )
     if explicit_scope:
-        return {**explicit_scope, "selected_pages": [p["page"] for p in pages]}
-    details = truncations[0].get("details", {}) if truncations else {}
+        return {**explicit_scope, "selected_pages": selected}
     return {
-        "kind": "page_prefix" if truncations else "provided_document",
-        "origin": "accepted_upstream_truncation" if truncations else "provided_json",
-        "selected_pages": [page["page"] for page in pages],
+        "kind": "page_prefix" if truncation else "provided_document",
+        "origin": "accepted_upstream_truncation" if truncation else "provided_json",
+        "selected_pages": selected,
         "requested_max_pages": details.get("max_pages"),
         "total_pages": details.get("total_pages"),
     }
@@ -252,12 +278,12 @@ def prepare_document(
             "Page numbers must be unique",
             details={"reason": "duplicate_page"},
         )
+    pages = sorted(pages, key=lambda page: page["page"])
+    selected_scope = _scope(pages, parsed.get("warnings", []), accept_truncated, scope)
     if not pages or any(page.get("blocks") is None for page in pages):
         raise ChunkError(
             "missing_structured_blocks", "Structured OCR blocks are required"
         )
-    pages = sorted(pages, key=lambda page: page["page"])
-    selected_scope = _scope(pages, parsed.get("warnings", []), accept_truncated, scope)
     sources = [
         Source(page["page"], index, block)
         for page in pages

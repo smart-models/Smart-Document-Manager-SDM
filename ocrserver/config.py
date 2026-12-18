@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from urllib.parse import urlsplit
 
-from ocrserver.autotune.tiers import DEFAULT_MODEL_REVISION
+from ocrserver.autotune.tiers import DEFAULT_MODEL_REVISION, _env_bool
 
 
 LABEL_PATTERN = re.compile(r"[A-Za-z0-9._-]+")
@@ -22,6 +22,25 @@ SERVICE_TOKEN_LABEL = "@mcp"
 def _env_str(env: Mapping[str, str], key: str) -> str | None:
     value = env.get(key, "")
     return value if value.strip() else None
+
+
+def cpu_mode(env: Mapping[str, str]) -> bool:
+    """Validate device selection before any access to a GPU runtime."""
+    if not _env_bool(env, "OCR_CPU_ONLY"):
+        return False
+    for key in (
+        "OCR_GPU_DEVICE",
+        "OCR_GPU_DEVICES",
+        "SDM_GPU_INDEX",
+        "SDM_GPU_UUID",
+        "SDM_GPU_UUIDS",
+        "SDM_RUNTIME_ID",
+    ):
+        if _env_str(env, key):
+            raise ValueError(f"{key} conflicts with OCR_CPU_ONLY")
+    if _env_bool(env, "OCR_ARCHIVE_ONLY"):
+        raise ValueError("OCR_ARCHIVE_ONLY conflicts with OCR_CPU_ONLY")
+    return True
 
 
 def coordinator_devices(env: Mapping[str, str]) -> dict[int, str]:
@@ -140,6 +159,7 @@ class Settings:
     # inference routes answer 503 ocr_disabled_archive_only (ocr_server.py);
     # the launchers set it through compose.archive-only.yml.
     archive_only: bool = False
+    cpu_only: bool = False
     s3_browser_access_key: str = field(default="", repr=False)
     s3_browser_secret_key: str = field(default="", repr=False)
     s3_endpoint: str = "http://seaweedfs:8333"
@@ -193,6 +213,20 @@ class Settings:
             value = getattr(self, name)
             if type(value) is not int or value < 1:
                 raise ValueError(f"{name} must be a positive integer")
+        if self.cpu_only:
+            if self.archive_only:
+                raise ValueError("archive_only conflicts with cpu_only")
+            for name in ("vl_lanes", "vl_max_num_seqs", "vl_max_inflight"):
+                object.__setattr__(self, name, 1)
+            if self.layout_threads is None:
+                from cpu.capacity import available_cores
+
+                # Leave room for rasterization and the other API tasks.
+                object.__setattr__(
+                    self, "layout_threads", max(1, available_cores() // 2)
+                )
+            if self.vllm_url == Settings.vllm_url:
+                object.__setattr__(self, "vllm_url", "http://ocr-cpu-vl:8080/v1")
         if type(self.rate_limit_rpm) is not int or self.rate_limit_rpm < 0:
             raise ValueError("rate_limit_rpm must be a nonnegative integer")
         if self.layout_threads is not None and (
@@ -241,6 +275,7 @@ class Settings:
             "storage_save_parsed",
             "storage_browser_enabled",
             "archive_only",
+            "cpu_only",
             "table_reread",
         ):
             if type(getattr(self, name)) is not bool:
@@ -397,6 +432,7 @@ _ENV_KEYS = {
     "storage_enabled": "OCR_STORAGE_ENABLED",
     "storage_browser_enabled": "OCR_STORAGE_BROWSER_ENABLED",
     "archive_only": "OCR_ARCHIVE_ONLY",
+    "cpu_only": "OCR_CPU_ONLY",
     "s3_browser_access_key": "OCR_S3_BROWSER_ACCESS_KEY",
     "s3_browser_secret_key": "OCR_S3_BROWSER_SECRET_KEY",
     "s3_endpoint": "OCR_S3_ENDPOINT",
@@ -429,8 +465,9 @@ def load_settings(env: Mapping[str, str], profile: dict | None) -> Settings:
         )
     from ocrserver.autotune.runtime import read_runtime_manifest, resolve_seq_limit
 
-    cap = resolve_seq_limit(env, read_runtime_manifest(env))
-    decisions = (profile or {}).get("decisions", {})
+    cpu = cpu_mode(env)
+    cap = 1 if cpu else resolve_seq_limit(env, read_runtime_manifest(env))
+    decisions = {} if cpu else (profile or {}).get("decisions", {})
     saved = decisions.get("vl_lanes")
     if "vl_lanes" in decisions and (type(saved) is not int or saved < 1):
         raise ValueError("vl_lanes must be a positive integer")
@@ -468,6 +505,11 @@ def load_settings(env: Mapping[str, str], profile: dict | None) -> Settings:
                 values[name] = raw
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Invalid configuration for {_ENV_KEYS[name]}") from exc
+    if cpu:
+        for key in ("vl_lanes", "vl_max_num_seqs"):
+            if _env_str(env, _ENV_KEYS[key]) and values[key] != 1:
+                raise ValueError(f"{_ENV_KEYS[key]} must be 1 with OCR_CPU_ONLY")
+        return Settings(**values)
     values["vl_max_num_seqs"] = cap
     if _env_str(env, "OCR_VL_LANES") is not None:
         if values["vl_lanes"] > cap:

@@ -63,6 +63,7 @@ Options, listed under the command that accepts them:
   up      --no-build  --wait  --wait-timeout <seconds>  --skip-verify
   up/config  --frontend / --no-frontend  --gpu-device <index>
   up/config/verify  --gpu-devices <list>
+  up/config/verify/build/pull/urls  --cpu-only  run OCR on CPU (OCR_CPU_ONLY=true)
   config  --show-secrets
   logs    --tail <lines>  --follow  --since <time>  --service <name>
   down    --volumes  --remove-orphans  --yes
@@ -160,7 +161,7 @@ compose_version_supported() {
 # them; the switch overrides are listed by the commands whose plan they change,
 # which includes verify because they change what its token preflight checks.
 GLOBAL_OPTIONS="dry-run env-file project-name"
-SWITCH_OPTIONS="no-mcp mcp archive-only"
+SWITCH_OPTIONS="no-mcp mcp archive-only cpu-only"
 allowed_options_for() {
     case "$1" in
         up)
@@ -172,7 +173,7 @@ allowed_options_for() {
             ;;
         build)   printf '%s' "$SWITCH_OPTIONS $GLOBAL_OPTIONS" ;;
         pull)    printf '%s' "$SWITCH_OPTIONS $GLOBAL_OPTIONS" ;;
-        restart) printf '%s' "$SWITCH_OPTIONS $GLOBAL_OPTIONS" ;;
+        restart) printf '%s' "no-mcp mcp archive-only $GLOBAL_OPTIONS" ;;
         urls)    printf '%s' "$SWITCH_OPTIONS $GLOBAL_OPTIONS" ;;
         logs)   printf '%s' "tail follow service since $GLOBAL_OPTIONS" ;;
         status) printf '%s' "$GLOBAL_OPTIONS" ;;
@@ -228,6 +229,7 @@ dry_run=false
 no_mcp_flag=false
 mcp_flag=false
 archive_only_flag=false
+cpu_only_flag=false
 follow_logs=false
 remove_volumes=false
 remove_orphans=false
@@ -261,6 +263,7 @@ while (($#)); do
         --no-mcp)           no_mcp_flag=true ;;
         --mcp)              mcp_flag=true ;;
         --archive-only)     archive_only_flag=true ;;
+        --cpu-only)         cpu_only_flag=true ;;
         --follow)           follow_logs=true ;;
         --volumes)          remove_volumes=true ;;
         --remove-orphans)   remove_orphans=true ;;
@@ -349,7 +352,7 @@ while (($#)); do
 done
 
 if ((${#positionals[@]} > 0)); then
-    fail_usage "This stack accepts no hardware positional; NVIDIA GPU is required."
+    fail_usage "This stack accepts no hardware positional. Use --cpu-only for CPU OCR."
 fi
 all_profiles=(--profile storage)
 
@@ -376,6 +379,7 @@ provided_options=()
 [[ "$no_mcp_flag" == true ]] && provided_options+=(no-mcp)
 [[ "$mcp_flag" == true ]] && provided_options+=(mcp)
 [[ "$archive_only_flag" == true ]] && provided_options+=(archive-only)
+[[ "$cpu_only_flag" == true ]] && provided_options+=(cpu-only)
 [[ "$follow_logs" == true ]] && provided_options+=(follow)
 [[ "$remove_volumes" == true ]] && provided_options+=(volumes)
 [[ "$remove_orphans" == true ]] && provided_options+=(remove-orphans)
@@ -635,6 +639,7 @@ planner_input+="--cli-dry-run=${dry_run}"$'\n'
 planner_input+="--cli-flag-mcp=${mcp_flag}"$'\n'
 planner_input+="--cli-flag-no-mcp=${no_mcp_flag}"$'\n'
 planner_input+="--cli-flag-archive-only=${archive_only_flag}"$'\n'
+planner_input+="--cli-flag-cpu-only=${cpu_only_flag}"$'\n'
 planner_input+="--cli-flag-frontend=${frontend_flag}"$'\n'
 planner_input+="--cli-flag-no-frontend=${no_frontend_flag}"$'\n'
 planner_input+="--cli-compose-file=${COMPOSE_FILE}"$'\n'
@@ -652,6 +657,7 @@ plan_descriptions=()
 plan_messages=()
 plan_summary=()
 resolved_mcp_server_enabled=true
+resolved_mode=""
 gpu_overlay=""
 cold_start=false
 current_step=""
@@ -669,6 +675,7 @@ while IFS= read -r plan_line; do
         resolved)
             case "$plan_rest" in
                 mcp_server_enabled=*) resolved_mcp_server_enabled="${plan_rest#*=}" ;;
+                mode=*) resolved_mode="${plan_rest#*=}" ;;
                 gpu_overlay=*) gpu_overlay="${plan_rest#*=}" ;;
             esac
             ;;
@@ -722,14 +729,20 @@ run_verification() {
     preflight_input+="MCP_SERVER_ENABLED=${resolved_mcp_server_enabled}"$'\n'
     preflight_input+="OCR_GPU_DEVICE=${OCR_GPU_DEVICE-}"$'\n'
     preflight_input+="OCR_GPU_DEVICES=${OCR_GPU_DEVICES-}"$'\n'
+    local token_options=()
+    local security_options=(--env-file "$runtime_env_file")
+    if [[ "$resolved_mode" == cpu ]]; then
+        preflight_input+="OCR_CPU_ONLY=true"$'\n'
+        token_options+=(--cpu-only)
+        security_options+=(--cpu-only)
+    fi
     if ! printf '%s' "$preflight_input" \
-        | "$preflight_python" "${SCRIPT_DIR}/scripts/verify_token_config.py"; then
+        | "$preflight_python" "${SCRIPT_DIR}/scripts/verify_token_config.py" "${token_options[@]}"; then
         exit 2
     fi
 
     # The compose hardening invariants used to run against .env.example only,
     # by hand. Running them against the operator's own env file is the point.
-    local security_options=(--env-file "$runtime_env_file")
     if [[ -n "$gpu_overlay" ]]; then
         security_options+=(--overlay "$gpu_overlay")
     fi
@@ -742,6 +755,10 @@ run_verification() {
 # --dry-run skips verifiers, so it reports what verification would do instead of
 # doing it. That is what makes "--skip-verify really skips it" checkable without
 # starting anything.
+for plan_message in "${plan_messages[@]:-}"; do
+    [[ -n "$plan_message" ]] && echo "$plan_message" >&2
+done
+
 verification_would_run=false
 if [[ "$command_name" == "verify" ]]; then
     verification_would_run=true
@@ -768,10 +785,6 @@ else
         exit 0
     fi
 fi
-
-for plan_message in "${plan_messages[@]:-}"; do
-    [[ -n "$plan_message" ]] && echo "$plan_message" >&2
-done
 
 plan_step_index=0
 for step in "${plan_steps[@]:-}"; do

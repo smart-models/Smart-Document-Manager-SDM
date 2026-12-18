@@ -14,6 +14,7 @@ from ocrserver.archive_names import parse_prefix, safe_filename
 from ocrserver.chunking.types import VERSION as CHUNKER_VERSION
 from ocrserver.config import Settings
 from ocrserver.pdf_utils import is_pdf
+from ocrserver.quality import partial_ocr
 from ocrserver.schemas import APP_VERSION, MODEL_NAME, PIPELINE_VERSION
 
 
@@ -437,13 +438,6 @@ def _build_archive(capture, result, prefix, parsed, result_bytes):
             capture.source_info["content_type"],
         )
     warnings = [warning.model_dump(mode="json") for warning in source_result.warnings]
-    partial_codes = {
-        "page_failed",
-        "pages_unprocessed",
-        "pages_truncated",
-        "generation_truncated",
-        "spotting_incomplete_coordinates",
-    }
     unprocessed_pages = next(
         (
             w["details"]["pages"]
@@ -481,7 +475,20 @@ def _build_archive(capture, result, prefix, parsed, result_bytes):
             ),
         },
         "requested": capture.requested,
-        "effective": capture.effective,
+        "effective": {
+            **capture.effective,
+            **(
+                {
+                    "inference_backend": "llama.cpp",
+                    "gguf_revision": "160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2",
+                    "projector_sha256": (
+                        "3bcc960898a6a978783638682ba2edc26c175c46e8135bdc5d875aa622fac0b0"
+                    ),
+                }
+                if settings.cpu_only
+                else {}
+            ),
+        },
         "model_name": MODEL_NAME,
         "model_revision": settings.vllm_model_revision,
         "served_model": settings.vllm_served_model,
@@ -495,8 +502,10 @@ def _build_archive(capture, result, prefix, parsed, result_bytes):
         },
         "warnings": warnings,
         "archive_warnings": archive_warnings,
-        "partial_ocr": any(w["code"] in partial_codes for w in warnings)
-        or any(page.error for page in getattr(source_result, "pages", [])),
+        "partial_ocr": partial_ocr(
+            (w["code"] for w in warnings),
+            failed_page=any(page.error for page in getattr(source_result, "pages", [])),
+        ),
         "unprocessed_pages": unprocessed_pages,
         "images": mappings,
         "artifacts": list(inventory),

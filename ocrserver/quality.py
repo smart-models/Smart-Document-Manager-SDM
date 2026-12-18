@@ -26,6 +26,21 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 from difflib import SequenceMatcher
 
+INCOMPLETE_GENERATION = {"generation_truncated", "generation_unverified"}
+_PARTIAL_CODES = INCOMPLETE_GENERATION | {
+    "page_failed",
+    "pages_unprocessed",
+    "pages_truncated",
+    "spotting_invalid_coordinates",
+    "spotting_incomplete_coordinates",
+}
+
+
+def partial_ocr(codes: Iterable[str], *, failed_page: bool) -> bool:
+    """Report known omissions independently of transport or archive success."""
+    return failed_page or not _PARTIAL_CODES.isdisjoint(codes)
+
+
 # Median score of the layout boxes under which a page loses text. Measured
 # again for PP-DocLayoutV4 (PaddleOCR-VL 1.8) on the 146 OmniDocBench tuning
 # pages read through the PDF path at 250 dpi: 0 of 134 healthy pages (text edit

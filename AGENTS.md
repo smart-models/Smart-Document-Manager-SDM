@@ -242,6 +242,13 @@ python scripts/verify_mcp_wheel.py
 `Invoke-ScriptAnalyzer` signals findings by **printing** them rather than
 setting a non-zero exit code; assert that its output list is empty.
 
+## Experimental CPU integration
+
+Use `compose.cpu.yml` through the launchers. Keep the CPU server private,
+verify the pinned layout, tokenizer and projector, and run CPU contract tests
+with storage enabled and disabled. A successful smoke test does not qualify
+an engine. Preserve the GPU default and retain volumes during rollback.
+
 ## Architecture notes
 
 ### OCR API and RAG chunker (`ocr_server.py`, `ocrserver/`)

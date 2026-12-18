@@ -9,12 +9,14 @@ from dataclasses import asdict, dataclass, field
 from typing import Mapping
 from uuid import uuid4
 
-HARDWARE_PROFILES: tuple[str, ...] = ()  # This application requires NVIDIA GPU.
+HARDWARE_PROFILES: tuple[str, ...] = ()  # Only storage uses a Compose profile.
 DEFAULT_WAIT_TIMEOUT = "3600"
 COMMANDS = {"up", "verify", "config", "build", "pull", "restart", "urls"}
 # Merged after compose.yml in archive-only mode: parks vllm-paddleocr under an
 # unused profile and strips the API's vLLM dependency and GPU reservation.
 ARCHIVE_ONLY_OVERLAY = "compose.archive-only.yml"
+CPU_OVERLAY = "compose.cpu.yml"
+CPU_MODEL = "ocr-cpu-vl"
 
 
 class ConfigurationError(ValueError):
@@ -52,6 +54,16 @@ def parse_input(text: str) -> tuple[dict[str, str], dict[str, str]]:
             else:
                 environment[key] = value
     return environment, cli
+
+
+def live_timeout(env: Mapping[str, str], *, mcp: bool = False) -> float:
+    """Keep live checks open for the CPU overlay's inference deadlines."""
+    if not boolean(env.get("OCR_CPU_ONLY") or "", False, "OCR_CPU_ONLY"):
+        return 660
+    timeout = float(env.get("MCP_CPU_HTTP_TIMEOUT") or 1860)
+    if mcp:
+        timeout = max(timeout, float(env.get("MCP_CPU_CHUNK_HTTP_TIMEOUT") or 1980))
+    return timeout
 
 
 def boolean(value: str, default: bool, name: str) -> bool:
@@ -132,14 +144,59 @@ def gpu_selection(
     return "0", ""
 
 
-def build_plan(environment: Mapping[str, str], cli: Mapping[str, str]) -> Plan:
+@dataclass(frozen=True)
+class Selection:
+    """Effective inference mode and optional NVIDIA device selection."""
+
+    mode: str
+    gpu: str = ""
+    group: str = ""
+
+
+def resolve_selection(
+    environment: Mapping[str, str], cli: Mapping[str, str]
+) -> Selection:
+    """Resolve the runtime before any device selection or hardware probe."""
+    cpu_flag = boolean(cli.get("flag-cpu-only", ""), False, "CPU-only")
+    if cpu_flag and cli["command"].lower() == "restart":
+        raise ConfigurationError("Use up to switch an active stack to CPU-only.")
+    cpu = cpu_flag or boolean(
+        environment.get("OCR_CPU_ONLY", ""), False, "OCR_CPU_ONLY"
+    )
+    archive = boolean(
+        cli.get("flag-archive-only", ""), False, "archive-only"
+    ) or boolean(environment.get("OCR_ARCHIVE_ONLY", ""), False, "OCR_ARCHIVE_ONLY")
+    if cpu:
+        if archive or any(
+            cli.get(key) or cli.get("process-" + key) or environment.get(env_key)
+            for key, env_key in (
+                ("gpu-device", "OCR_GPU_DEVICE"),
+                ("gpu-devices", "OCR_GPU_DEVICES"),
+            )
+        ):
+            raise ConfigurationError(
+                "CPU-only mode conflicts with archive-only and explicit GPU selection."
+            )
+        return Selection("cpu")
+    gpu, group = gpu_selection(environment, cli, archive)
+    if archive:
+        return Selection("archive_only")
+    return Selection("gpu_group" if group else "gpu", gpu, group)
+
+
+def build_plan(
+    environment: Mapping[str, str],
+    cli: Mapping[str, str],
+    *,
+    selection: Selection | None = None,
+) -> Plan:
     """Resolve intent into ordered steps, preserving Compose's resolved precedence."""
     command = cli.get("command", "").lower()
     if command not in COMMANDS:
         raise ConfigurationError("Unknown planner command.")
     if cli.get("hardware"):
         raise ConfigurationError(
-            "This stack has no CPU/GPU profile positional; NVIDIA GPU is required."
+            "This stack accepts no hardware positional. Use --cpu-only for CPU OCR."
         )
     profiles = {
         value.strip()
@@ -165,9 +222,10 @@ def build_plan(environment: Mapping[str, str], cli: Mapping[str, str]) -> Plan:
     # file makes it the configured default. Archives live in S3, so the mode
     # is pointless without the writer and the browser role; refuse before any
     # container changes instead of enabling storage behind the operator's back.
-    archive_only = boolean(
-        cli.get("flag-archive-only", ""), False, "archive-only"
-    ) or boolean(environment.get("OCR_ARCHIVE_ONLY", ""), False, "OCR_ARCHIVE_ONLY")
+    selection = selection or resolve_selection(environment, cli)
+    gpu, devices = selection.gpu, selection.group
+    archive_only = selection.mode == "archive_only"
+    cpu_only = selection.mode == "cpu"
     if archive_only and not all(
         boolean(environment.get(key, ""), False, key)
         for key in ("OCR_STORAGE_ENABLED", "OCR_STORAGE_BROWSER_ENABLED")
@@ -189,6 +247,7 @@ def build_plan(environment: Mapping[str, str], cli: Mapping[str, str]) -> Plan:
     result = Plan(
         resolved={
             "hardware": "",
+            "mode": selection.mode,
             "archive_only": str(archive_only).lower(),
             "mcp_server_enabled": str(mcp).lower(),
             "storage_enabled": str(storage).lower(),
@@ -197,20 +256,24 @@ def build_plan(environment: Mapping[str, str], cli: Mapping[str, str]) -> Plan:
     )
     if cli.get("flag-archive-only") == "true":
         result.environment["OCR_ARCHIVE_ONLY"] = "true"
+    if cpu_only:
+        result.environment["OCR_CPU_ONLY"] = "true"
+    result.messages.append(f"Mode: {selection.mode}")
     if cli.get("flag-frontend") == "true" or cli.get("flag-no-frontend") == "true":
         if command not in {"up", "config"}:
             raise ConfigurationError("Frontend overrides support up and config only.")
         frontend = switch(cli, "frontend", True)
         result.environment["EXPOSE_FRONTEND"] = str(frontend).lower()
         result.resolved["expose_frontend"] = str(frontend).lower()
-    gpu, devices = gpu_selection(environment, cli, archive_only)
     result.resolved.update(gpu_device=gpu, gpu_devices=devices)
     if cli.get("gpu-device"):
         result.environment["OCR_GPU_DEVICE"] = gpu
     if cli.get("gpu-devices"):
         result.environment["OCR_GPU_DEVICES"] = devices
     if command == "up":
-        if archive_only:
+        if cpu_only:
+            result.messages.append("CPU inference runs on the private Compose network.")
+        elif archive_only:
             result.messages.append(
                 "Archive-only mode: vllm-paddleocr stays stopped, no GPU is "
                 "reserved and OCR inference is disabled; stored archives stay "
@@ -238,8 +301,12 @@ def build_plan(environment: Mapping[str, str], cli: Mapping[str, str]) -> Plan:
         )
     compose_file = cli.get("compose-file", "compose.yml")
     base += ["--file", compose_file]
-    if archive_only:
-        base += ["--file", sibling(compose_file, ARCHIVE_ONLY_OVERLAY)]
+    if archive_only or cpu_only:
+        overlay_file = CPU_OVERLAY if cpu_only else ARCHIVE_ONLY_OVERLAY
+        base += [
+            "--file",
+            cli.get("active-overlay") or sibling(compose_file, overlay_file),
+        ]
     elif devices and command in {"up", "config", "verify", "restart"}:
         overlay = cli.get("gpu-overlay") or sibling(compose_file, "compose.gpu.yml")
         base += ["--file", overlay]
@@ -250,8 +317,9 @@ def build_plan(environment: Mapping[str, str], cli: Mapping[str, str]) -> Plan:
     built = ["ocr-api"] + (["ocr-mcp"] if mcp else [])
     model_image = environment.get("OCR_VLLM_IMAGE", "").strip()
     # Archive-only never builds, pulls or starts the model server.
-    build_model = not archive_only and (
-        not model_image or model_image == "ocr-vllm:0.32.0-security"
+    build_model = cpu_only or (
+        not archive_only
+        and (not model_image or model_image == "ocr-vllm:0.32.0-security")
     )
     if not archive_only and not build_model:
         result.warnings.append(
@@ -259,7 +327,7 @@ def build_plan(environment: Mapping[str, str], cli: Mapping[str, str]) -> Plan:
             "audit do not cover this override."
         )
     infrastructure = ["seaweedfs", "storage-gateway"] if storage else []
-    model = [] if archive_only else ["vllm-paddleocr"]
+    model = [] if archive_only else [CPU_MODEL if cpu_only else "vllm-paddleocr"]
     workers = []
     if "gpu_overlay" in result.resolved:
         indices = devices.split(",")
@@ -302,6 +370,8 @@ def build_plan(environment: Mapping[str, str], cli: Mapping[str, str]) -> Plan:
                 "--force",
                 "vllm-paddleocr",
             )
+        elif cpu_only:
+            start("start CPU inference and wait for model readiness", model, True)
         else:
             start("start vLLM and wait for model readiness", model, True)
             if workers:
@@ -334,6 +404,8 @@ def build_plan(environment: Mapping[str, str], cli: Mapping[str, str]) -> Plan:
             + (
                 "archive-only startup skips model loading and calibration."
                 if archive_only
+                else "CPU startup skips GPU calibration."
+                if cpu_only
                 else "a cold GPU/model calibration can take tens of minutes."
             )
         )
@@ -342,7 +414,15 @@ def build_plan(environment: Mapping[str, str], cli: Mapping[str, str]) -> Plan:
             result.messages.append(
                 "Archive-only mode: the vLLM image is neither built nor pulled."
             )
-        if build_model:
+        if cpu_only:
+            step(
+                "refresh the CPU base images and rebuild both local images",
+                "build",
+                "--pull",
+                CPU_MODEL,
+                "ocr-api",
+            )
+        elif build_model:
             step(
                 "refresh the pinned vLLM base and build its security layer",
                 "build",
@@ -394,7 +474,9 @@ def describe_endpoints(
     plan.summary.append(
         "Endpoints configured on host loopback (not a live health check):"
     )
-    if archive_only:
+    if plan.resolved["mode"] == "cpu":
+        plan.summary.append("  Mode: cpu -- private CPU inference server.")
+    elif archive_only:
         plan.summary.append(
             "  Mode: archive-only -- OCR inference disabled; stored archives only."
         )
@@ -421,7 +503,7 @@ def describe_endpoints(
         plan.summary.append("  vLLM API / Swagger: not started (archive-only).")
     elif plan.resolved.get("gpu_devices"):
         plan.summary.append("  vLLM model servers: private GPU networks only.")
-    else:
+    elif plan.resolved["mode"] == "gpu":
         endpoint(
             "vLLM API / Swagger",
             "OCR_VLLM_DOCS_PORT",

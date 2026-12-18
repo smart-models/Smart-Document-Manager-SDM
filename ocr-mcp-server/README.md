@@ -131,6 +131,13 @@ before `%PDF-`, matching the API.
 
 ## Behaviour contracts
 
+For CPU, health can report `vllm=disabled` with `inference_backend=llama.cpp`.
+Use `backend_status`, overall status and OCR enablement for readiness. Degraded
+CPU inference is refused before a POST. Older health payloads still validate.
+The CPU overlay sets `MCP_HTTP_TIMEOUT` and `MCP_CHUNK_HTTP_TIMEOUT` from
+`MCP_CPU_HTTP_TIMEOUT` and `MCP_CPU_CHUNK_HTTP_TIMEOUT` respectively.
+For long jobs, allow the same time in the calling client's read deadline.
+
 `tool_map.py` maps the OCR, storage, RAG and Office API surface to fourteen tools and
 `/metrics` to `ocr://metrics`. Hidden browser routes and framework documentation
 are explicitly acknowledged. `client.py` owns every upstream HTTP request;
@@ -141,6 +148,12 @@ the package.
 
 `ocr_parse_document` supports every parse option including `json_rag`.
 `ocr_recognize_image` supports ocr, table, formula, chart, spotting and seal.
+For spotting, `spotting_input_size` gives the sent PNG width and height in
+pixels when available. Legacy rectangles use these pixels and LOC boxes use
+0–1000 units. Optional `spotting_padding` gives horizontal and vertical margins
+per side in upright source pixels. Scale both formats to the padded canvas,
+subtract the margins and clip to the upright original. Empty text and boxes
+mean no regions were detected.
 Both return full structured content alongside Markdown or JSON text. Page errors
 and warnings survive, `layout_low_confidence` and `table_suspect` included; when
 a `json_rag` export names pages in `metadata.low_layout_confidence_pages` or
@@ -149,10 +162,26 @@ carry no mark. Clients that read structured content (Claude Code) show
 that instead of the text, so a JSON presentation is compact. When the client
 sends a progress token, `ocr_parse_document` tags the parse with a
 `progress_id`, polls `/parse/progress/{progress_id}` every two seconds and
-relays page counts as MCP progress notifications, ending with a completion
-report; a failed poll never changes the result.
+relays increasing page counts as MCP progress notifications. A failed poll
+never changes the result. A final count inferred from a partial response
+uses `partial`. Check the payload even when the counter reached its total.
 
-`ocr_create_rag_chunks` is explicit and optional. Existing `parsed_document`
+Markdown marks **Partial OCR** for failed, unprocessed or truncated pages,
+truncated or unverified generations and invalid or incomplete spotting
+coordinates. HTTP 200 preserves usable text and diagnostics. With
+`json_rag_incomplete_ocr`, requested `json_rag` is null and no such file is
+archived. Recovery exports with failed or unprocessed pages and page prefixes
+remain partial. Check `metadata.partial_ocr`, `failed_pages` and
+`unprocessed_pages`. Archive `complete` describes file writes only.
+
+`ocr_create_rag_chunks` checks the archive manifest before fetching a
+`source_key`, including warnings that older `partial_ocr` flags missed.
+Incomplete OCR blocks indexing (`incomplete_ocr`). Only a healthy page
+prefix may be accepted explicitly, with `accept_truncated=true` on parsed
+input or `max_pages` on document input. Stored parses must cover every page
+declared by the manifest. A legacy manifest can lack a count. On
+`/parse/chunks` the `X-OCR-Scope` header identifies page prefixes even when
+`metadata_fields` omits document context. Existing `parsed_document`
 JSON uses `/chunk` without another OCR or model health check; PDF/image/Office input
 uses `/parse/chunks` once. Its complete structured result follows the bundled
 `rag.schema.json`; both text presentations contain only a bounded summary.

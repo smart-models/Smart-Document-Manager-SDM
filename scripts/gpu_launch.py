@@ -25,7 +25,7 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT / ".sdm-gpu"
 DEFAULT_PROJECT = "smart-document-manager"
-UUID = re.compile(r"GPU-[0-9a-fA-F-]+")
+UUID = re.compile(r"GPU-[0-9a-fA-F]+(?:-[0-9a-fA-F]+)*")
 API = "ocr-api"
 MODEL = "vllm-paddleocr"
 
@@ -87,10 +87,14 @@ def atomic_write(path: Path, text: str) -> None:
             tmp.unlink(missing_ok=True)
 
 
-def inference_services(devices: list[int]) -> list[str]:
+def inference_services(mode: str, devices: list[int]) -> list[str]:
     """Return only the public API and its inference services in drain order."""
-    if len(devices) <= 1:
-        return [API, MODEL] if devices else [API]
+    if mode == "cpu":
+        return [API, core.CPU_MODEL]
+    if mode == "archive_only":
+        return [API]
+    if mode == "gpu":
+        return [API, MODEL]
     return [
         API,
         *(f"ocr-worker-g{i}" for i in devices),
@@ -106,19 +110,44 @@ def checked_project(project: str) -> str:
 
 
 def check_state(state: dict) -> dict:
-    """Reject malformed identity and unexpected service names before use."""
-    devices = state["devices"]
-    uuids = state["uuids"]
-    services = state["services"]
+    """Normalize legacy state in memory and reject inconsistent identities."""
+    if not isinstance(state, dict) or not all(
+        isinstance(state.get(key), list) for key in ("devices", "uuids", "services")
+    ):
+        raise core.ConfigurationError("Invalid active SDM topology.")
+    devices, uuids, services = state["devices"], state["uuids"], state["services"]
+    version = state.get("version")
+    if type(version) is not int or version not in (1, 2):
+        raise core.ConfigurationError("Invalid active SDM topology version.")
+    if version == 1:
+        if "mode" in state:
+            raise core.ConfigurationError("Unexpected mode in legacy SDM topology.")
+        mode = (
+            "archive_only"
+            if not devices
+            else "gpu"
+            if len(devices) == 1
+            else "gpu_group"
+        )
+        state = {**state, "mode": mode, "version": 2}
+    mode = state.get("mode")
     if (
-        state["version"] != 1
+        mode not in ("cpu", "gpu", "gpu_group", "archive_only")
+        or (mode in ("cpu", "archive_only") and devices)
+        or (mode == "gpu" and len(devices) != 1)
+        or (mode == "gpu_group" and len(devices) < 2)
         or any(type(i) is not int or i < 0 for i in devices)
         or len(set(devices)) != len(devices)
         or len(uuids) != len(devices)
-        or len(set(uuids)) != len(devices)
-        or any(not UUID.fullmatch(value) for value in uuids)
+        or any(
+            not isinstance(value, str) or not UUID.fullmatch(value) for value in uuids
+        )
+        or len({value.lower() for value in uuids}) != len(devices)
+        or any(not isinstance(service, str) for service in services)
+        or len(set(services)) != len(services)
+        or ("seaweedfs" in services) != ("storage-gateway" in services)
         or set(services) - {"ocr-mcp", "storage-gateway", "seaweedfs"}
-        != set(inference_services(devices))
+        != set(inference_services(mode, devices))
     ):
         raise core.ConfigurationError("Invalid active SDM topology.")
     return state
@@ -202,13 +231,13 @@ def drain(project: str, services: list[str], timeout: int) -> None:
                 != "idle"
             ):
                 raise core.ConfigurationError(
-                    "OCR is busy. Drain active requests before switching GPU selection."
+                    "OCR is busy. Drain active requests before switching modes or GPUs."
                 )
             # SIGTERM closes the API listener and waits for admitted requests.
             # Bound our wait without asking the daemon to SIGKILL on expiry.
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise core.ConfigurationError("GPU drain deadline expired.")
+                raise core.ConfigurationError("Inference drain deadline expired.")
             command("docker", "stop", "--time", "-1", cid, timeout=remaining)
         command("docker", "rm", cid)
 
@@ -216,9 +245,10 @@ def drain(project: str, services: list[str], timeout: int) -> None:
 def activate(project: str, state: dict, overlay: Path | None, timeout: int) -> None:
     """Install the recovery model before starting even the first new service."""
     old = read_active(project)
-    check_state(state)
+    state = check_state(state)
+    mode = state["mode"]
     devices = state["devices"]
-    if discover(devices) != state["uuids"]:
+    if devices and discover(devices) != state["uuids"]:
         raise core.ConfigurationError("GPU identity changed during startup.")
     if len(devices) > 1:
         if overlay is None or overlay.parent != STATE / "overlays":
@@ -226,22 +256,52 @@ def activate(project: str, state: dict, overlay: Path | None, timeout: int) -> N
         text = overlay.read_text(encoding="utf-8")
         if overlay.stem != hashlib.sha256(text.encode()).hexdigest():
             raise core.ConfigurationError("GPU overlay changed during startup.")
-    elif not devices:
+    elif mode == "cpu":
+        text = (ROOT / core.CPU_OVERLAY).read_text(encoding="utf-8")
+    elif mode == "archive_only":
         text = (ROOT / core.ARCHIVE_ONLY_OVERLAY).read_text(encoding="utf-8")
     else:
         text = "services: {}\n"
-    previous = old["devices"] if old else [0]
     if (
         old is None
-        or len(devices) > 1
-        or previous != devices
+        or mode == "gpu_group"
+        or old["mode"] != mode
+        or old["devices"] != devices
         or old["uuids"] != state["uuids"]
     ):
-        drain(project, inference_services(previous), timeout)
+        previous = (
+            inference_services(old["mode"], old["devices"])
+            if old
+            else [API, MODEL, core.CPU_MODEL]
+        )
+        drain(project, previous, timeout)
     atomic_write(STATE / "projects" / f"{project}.yml", text)
     atomic_write(
         STATE / "projects" / f"{project}.json", json.dumps(state, indent=2) + "\n"
     )
+
+
+def _cpu_quotas(plan: core.Plan, environment: dict[str, str]) -> None:
+    """Apply Docker's logical CPU ceiling before replacing a running stack."""
+    try:
+        count = int(command("docker", "info", "--format", "{{.NCPU}}"))
+        if count < 1:
+            raise ValueError
+    except ValueError as exc:
+        raise core.ConfigurationError("Invalid Docker CPU count.") from exc
+    if count < 2 and plan.resolved["storage_enabled"] == "true":
+        raise core.ConfigurationError("SeaweedFS needs at least two Docker CPUs.")
+    for key, default in (("OCR_API_CPUS", 4), ("OCR_CPU_VL_CPUS", 8)):
+        if not environment.get(key):
+            plan.environment[key] = str(min(count, default))
+        else:
+            try:
+                if not 0 < float(environment[key]) <= count:
+                    raise ValueError
+            except ValueError as exc:
+                raise core.ConfigurationError(
+                    f"{key} must be positive and within Docker's {count} CPUs."
+                ) from exc
 
 
 def prepare(environment: dict[str, str], cli: dict[str, str]) -> core.Plan:
@@ -257,35 +317,35 @@ def prepare(environment: dict[str, str], cli: dict[str, str]) -> core.Plan:
     if active:
         devices = active["devices"]
         services = active["services"]
+        archive_only = active["mode"] == "archive_only"
         environment.update(
-            OCR_ARCHIVE_ONLY=str(not devices).lower(),
+            OCR_ARCHIVE_ONLY=str(archive_only).lower(),
+            OCR_CPU_ONLY=str(active["mode"] == "cpu").lower(),
             OCR_GPU_DEVICE=str(devices[0]) if len(devices) == 1 else "",
             OCR_GPU_DEVICES=",".join(map(str, devices)) if len(devices) > 1 else "",
             MCP_SERVER_ENABLED=str("ocr-mcp" in services).lower(),
             COMPOSE_PROFILES="storage" if "seaweedfs" in services else "",
         )
-        if not devices:
+        if archive_only:
             environment.update(
                 OCR_STORAGE_ENABLED="true", OCR_STORAGE_BROWSER_ENABLED="true"
             )
-        if devices and cli.get("flag-archive-only") == "true":
+        if not archive_only and cli.get("flag-archive-only") == "true":
             raise core.ConfigurationError(
                 "Use up to switch an active stack to archive-only."
             )
-        cli["gpu-overlay"] = str(STATE / "projects" / f"{project}.yml")
+        cli["active-overlay"] = str(STATE / "projects" / f"{project}.yml")
+        cli["gpu-overlay"] = cli["active-overlay"]
     else:
+        for key in ("OCR_CPU_ONLY", "OCR_ARCHIVE_ONLY"):
+            if key in os.environ:
+                environment[key] = os.environ[key]
         cli["process-gpu-device"] = os.environ.get("OCR_GPU_DEVICE", "")
         cli["process-gpu-devices"] = os.environ.get("OCR_GPU_DEVICES", "")
-    single, group = core.gpu_selection(
-        environment,
-        cli,
-        cli.get("flag-archive-only") == "true"
-        or core.boolean(
-            environment.get("OCR_ARCHIVE_ONLY", ""), False, "OCR_ARCHIVE_ONLY"
-        ),
-    )
+    selection = core.resolve_selection(environment, cli)
+    single, group = selection.gpu, selection.group
     devices = [int(i) for i in (single or group).split(",") if i]
-    uuids = discover(devices) if action == "up" and not dry_run else []
+    uuids = discover(devices) if devices and action == "up" and not dry_run else []
     if action == "up" and group and not dry_run:
         errors = validate_gpu_secret({**environment, "OCR_GPU_DEVICES": group})
         if errors:
@@ -305,7 +365,7 @@ def prepare(environment: dict[str, str], cli: dict[str, str]) -> core.Plan:
             )
             atomic_write(overlay, text)
         cli["gpu-overlay"] = str(overlay)
-    plan = core.build_plan(environment, cli)
+    plan = core.build_plan(environment, cli, selection=selection)
     plan.environment.update(OCR_GPU_DEVICE=single, OCR_GPU_DEVICES=group)
     if action == "up" and dry_run:
         plan.messages.append(
@@ -314,12 +374,20 @@ def prepare(environment: dict[str, str], cli: dict[str, str]) -> core.Plan:
             else "Startup drains replaced inference services after building."
         )
     if action == "up" and not dry_run:
-        services = inference_services(devices)
+        if selection.mode == "cpu":
+            _cpu_quotas(plan, environment)
+        services = inference_services(selection.mode, devices)
         if plan.resolved["mcp_server_enabled"] == "true":
             services.append("ocr-mcp")
         if plan.resolved["storage_enabled"] == "true":
             services.extend(["seaweedfs", "storage-gateway"])
-        state = dict(version=1, devices=devices, uuids=uuids, services=services)
+        state = dict(
+            version=2,
+            mode=selection.mode,
+            devices=devices,
+            uuids=uuids,
+            services=services,
+        )
         step = core.Step(
             [
                 sys.executable,
@@ -362,7 +430,7 @@ def main() -> int:
         print(f"[ERROR] {exc}", file=sys.stderr)
     except (OSError, ValueError, KeyError, TypeError):
         print(
-            "[ERROR] Cannot prepare GPU topology. Check the project and state files.",
+            "[ERROR] Cannot prepare SDM topology. Check the project and state files.",
             file=sys.stderr,
         )
     return 2

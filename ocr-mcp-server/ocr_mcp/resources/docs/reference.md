@@ -152,6 +152,14 @@ with one of the two warnings above, also when its block was re-read and
 existed). Its chunks carry no mark: read the two lists before loading chunks
 into a vector store.
 
+For `generation_truncated` or `generation_unverified`, preserve the available
+text and report the affected page, block and pass when known. A requested
+export returns `json_rag=null` with `json_rag_incomplete_ocr`. The archive
+keeps `json_ocr.json` and omits `json_rag.json`. A page prefix or recovery
+export with `failed_pages` or `unprocessed_pages` remains partial. Check
+`metadata.partial_ocr` and the manifest warnings even on old archives with
+`partial_ocr=false`. A completed archive write proves only that files were saved.
+
 Each page has `page` (1-based) and nullable `width`, `height` (raster size, the
 coordinate space of `bbox`), `markdown`, `blocks`, `images`, `image_names`,
 `error` and `geometry` (`rectify_requested` and the layout model's five
@@ -224,7 +232,10 @@ Truncation and partial input:
   `max_pages`, `total_pages`) before any inference. Pass `max_pages` to accept
   the prefix.
 - Existing JSON with `pages_truncated` needs `accept_truncated=true`.
-- Any failed or unprocessed page returns 422 `incomplete_ocr`, with no override.
+- Failed or unprocessed pages and truncated or unverified generations return
+  422 `incomplete_ocr`, with no override. For `source_key`, the MCP also
+  checks the manifest before downloading the parse and can refuse locally.
+  Never index an accepted `page_prefix` as a complete document.
 
 The result is exactly `{"chunks":[...]}` with contiguous numeric IDs from 0, final
 text, exact PaddleOCR token counts and flat chunk metadata; `outputSchema`
@@ -269,13 +280,15 @@ OCR_CHUNK_TIMEOUT_SECONDS + 30`. Capacity 503 is retryable only by choice.
 
 Recognition returns `result`, `task`, `boxes`, `model_name`,
 `processing_time_ms`, `warnings`. `boxes` is null except for spotting; an empty
-list is valid. LOC quadrilaterals become axis-aligned envelopes in normalised
-0–1000 units, not pixels; legacy numeric rectangles keep their own scale. The
-spotting `result` keeps the raw `<|LOC_n|>` tokens after each line; `boxes` is
-their parsed form. Small
-spotting inputs can be upscaled 2x without converting LOC units. Malformed or
-partial coordinates produce `spotting_invalid_coordinates` or
-`spotting_incomplete_coordinates`.
+list with empty text means no regions were detected. Spotting keeps raw
+`<|LOC_n|>` tokens in `result`. The `boxes` array lists legacy rectangles in
+PNG pixels first and then LOC envelopes in normalised 0–1000 units. To map
+legacy pixels to the upright image, multiply x by the original width divided
+by the sent PNG width, and y by the corresponding height ratio. The optional
+`spotting_input_size` gives the sent PNG dimensions as `[width, height]`.
+For LOC divide by 1000 on each axis before multiplying by the original
+dimensions. Missing, malformed or partial coordinates produce
+`spotting_invalid_coordinates` or `spotting_incomplete_coordinates`.
 
 `generation_truncated` means vLLM stopped at its token limit: the partial
 result is kept with HTTP 200, `target.field="result"` and
@@ -288,14 +301,17 @@ result, `<stem>` being the archive folder's filename without its extension) but 
 ## Diagnostics and readiness
 
 `ocr_check_health` forwards `status` (healthy/degraded), `mode`
-(ocr/archive_only), `vllm` (reachable/unreachable, or disabled in archive-only
-mode), `ocr_enabled`, `model`, `pipeline_version`, `version`, `storage`
+(ocr/archive_only), `vllm` (reachable/unreachable, or disabled in CPU or
+archive-only mode), `ocr_enabled`, `model`, `pipeline_version`, `version`, `storage`
 (status, last operation, timestamp) and `autotune` (`action`, plus when present
 `decisions`, `mode`, `objective`, `reason`, `warmup_seconds`,
 `measured_candidates`, `effective`), plus `mcp`: this MCP server's
 `input_roots` (where `file_path` may point; empty means base64 only),
 `max_file_bytes` and `max_request_body_bytes`. On one GPU status follows the
-periodic vLLM poll. For a GPU group, `autotune.action="per_worker"` means
+periodic vLLM poll. For CPU, require `status=healthy`, `ocr_enabled=true`,
+`inference_backend=llama.cpp` and `backend_status=reachable`. A disabled
+vLLM alone does not identify an archive. Preserve `generation_truncated`
+and `generation_unverified` warnings when reporting incomplete results. For a GPU group, `autotune.action="per_worker"` means
 each worker calibrates independently. All selected workers must be ready
 together once. Until then `vllm=reachable` can coexist with `degraded`.
 Afterwards one ready worker keeps the group healthy. With none ready the
@@ -507,7 +523,7 @@ this tool only to show or keep the rendered PDF.
 | 413 pdf_pixel_limit | Lower `dpi` or omit it, or send fewer pages |
 | 400 image_too_large | Downscale the image |
 | 422 | Correct options and server limits |
-| 422 incomplete_ocr | Pass `max_pages`, accept truncation explicitly, or reparse failed pages |
+| 422 incomplete_ocr | Accept only a healthy page prefix explicitly. Review missing pages or incomplete generation before any new OCR request. |
 | 422 tokenizer_mismatch / missing_structured_blocks | Use the structured `/parse` JSON from this server |
 | 413 chunk_input_limit / chunk_output_limit / chunk_work_limit | Use a smaller document or REST |
 | 504 chunk_timeout | Retry deliberately with a smaller document |

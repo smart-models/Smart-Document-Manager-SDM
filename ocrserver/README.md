@@ -179,6 +179,16 @@ descriptions live in [`.env.example`](../.env.example) and
 
 ## Behaviour contracts
 
+Experimental CPU mode selects local PP-DocLayoutV4 and a private llama.cpp
+endpoint. One shared slot serializes documents and elements. Autotune is
+disabled. Health reports `inference_backend=llama.cpp` and a distinct
+`backend_status`. A failed model probe gates inference with 503 until
+recovery. Check generation warnings before accepting a complete page.
+The CPU Compose overlay sets the API page and request deadlines to 300 and
+1,800 seconds by default. Both CPU and GPU can return a complete page with
+missing table rows or merged columns. Check the source grid and totals
+before using numerical results, even in the absence of warnings.
+
 - The API reads the engine sequence limit from the validated Stage-1
   manifest. A conflicting explicit setting fails startup. For an external
   server without a manifest the default is 16. The shared admission limit
@@ -263,6 +273,37 @@ descriptions live in [`.env.example`](../.env.example) and
   A block that exceeds its own `OCR_PAGE_TIMEOUT` share with budget left yields
   `page_failed` pages and the next block runs. A client disconnect interrupts
   the running block, starts no other and skips the archive.
+- **Spotting reports the sent PNG size.** Only `/ocr` with `task=spotting`
+  includes `spotting_input_size` as `[width, height]` after EXIF orientation
+  and resizing. `boxes` keeps legacy rectangles in PNG pixels followed by LOC
+  envelopes in 0–1000 units. Large landscape label crops on CPU can include
+  `spotting_padding` as `[x, y]` per side in upright source pixels. Scale to
+  `(width + 2*x, height + 2*y)`, subtract the margins and clip to the upright
+  original. Absent padding means zero. Text without coordinates, coordinates alone and invalid regions
+  trigger warnings. Empty text and boxes mean no regions were detected.
+- **Successful delivery can contain partial OCR.** A page error or a warning
+  with code `page_failed`, `pages_unprocessed`, `pages_truncated`,
+  `generation_truncated`, `generation_unverified`, `spotting_invalid_coordinates`
+  or `spotting_incomplete_coordinates` sets the archive's `partial_ocr` flag.
+  `complete` still means the archive write finished. Archive listings and
+  details also check earlier manifests for these warnings without rewriting
+  stored files. Parse progress ends in `partial`. The HTTP 200 response retains
+  the last available text. On CPU and GPU, `/ocr` reports a token limit as
+  `generation_truncated` and any other missing or unconfirmed stop as
+  `generation_unverified`. For an unfinished document generation, see the
+  warning's zero-based page index, block ID, stage and finish reason.
+- **Indexing requires verified recognition.** On a truncated or unverified
+  generation, `/parse` with `json_rag=true` returns `json_rag: null` and
+  `json_rag_incomplete_ocr`. The archive retains `json_ocr.json` and omits
+  `json_rag.json`. Page-level recovery exports remain available with
+  `metadata.partial_ocr=true`, `failed_pages` and `unprocessed_pages`.
+  Both `/chunk` and `/parse/chunks` reject incomplete OCR with HTTP 422
+  `incomplete_ocr`. An explicit `max_pages` or `accept_truncated=true` can
+  accept a healthy `page_prefix` only. External JSON without a declared
+  prefix can select nonconsecutive pages and retains scope `provided_document`.
+  Successful `/parse/chunks` responses include `X-OCR-Scope` with
+  `page_prefix` or `complete_document`, even when `metadata_fields` excludes
+  `document_context`. The requested JSON projection is preserved.
 - **Reading quality is checked and reported, and a looping block is read a second time.**
   `quality.py` judges every parsed page. A median layout-box score under 0.55
   yields `layout_low_confidence` (`details.layout_score`, `threshold`): the

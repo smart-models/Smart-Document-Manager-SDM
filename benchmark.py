@@ -41,6 +41,7 @@ from ocrserver.engine_metrics import (
     selection_digest,
     valid_counters,
 )
+from ocrserver.quality import partial_ocr
 
 DEFAULT_DATASET_ROOT = Path("benchmarks/datasets/omnidocbench")
 DEFAULT_SPLIT_MANIFEST = Path("benchmarks/manifests/omnidocbench_split.json")
@@ -715,6 +716,17 @@ def _payload_error(payload: object) -> str | None:
         return "Response contains failed pages"
     if any(not isinstance(page.get("markdown"), str) for page in pages):
         return "Response contains invalid page Markdown"
+    # Older single-image artifacts did not record an index.
+    if len(pages) != 1 or ("page" in pages[0] and not page_counts(payload, 1)[1]):
+        return "Unexpected page index"
+    warnings = payload.get("warnings", [])
+    if not isinstance(warnings, list):
+        return "Response warnings must be a list"
+    for warning in warnings:
+        if not isinstance(warning, dict) or not isinstance(warning.get("code"), str):
+            return "Response contains an invalid warning"
+        if partial_ocr([warning["code"]], failed_page=False):
+            return f"Incomplete OCR: {warning['code']}"
     return None
 
 
@@ -1275,7 +1287,7 @@ def summarize_run(run_dir: Path) -> dict[str, Any]:
             {
                 "image": record["image"],
                 "status": record["status"],
-                "error": record["error"],
+                "error": record.get("error") or "Stored sample failed validation",
             }
             for record in records.values()
             if not _sample_completed(run_dir, record)

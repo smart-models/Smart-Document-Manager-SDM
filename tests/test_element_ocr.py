@@ -48,6 +48,53 @@ def test_loc_units_and_legacy_values_are_preserved():
     ]
 
 
+def test_degenerate_spotting_boxes_are_discarded():
+    for bad in (
+        "[[1,2,1,4]]",
+        "[[1,2,3,2]]",
+        locs(0, 0, 1, 1, 2, 2, 3, 3),
+        locs(0, 0, 5, 0, 5, 0, 0, 5),
+        locs(0, 0, 5, 5, 5, 0, 0, 5),
+    ):
+        text = "bad " + bad + " good " + locs(1, 2, 3, 2, 3, 4, 1, 4)
+        assert parse_spotting_output(text) == ([[1, 2, 3, 4]], 0, 1)
+
+
+def test_spotting_for_image_checks_legacy_bounds_and_text():
+    from ocrserver.element_ocr import parse_spotting_for_image
+
+    size = (1708, 924)
+    assert parse_spotting_for_image("", size) == ([], 0, 0)
+    assert parse_spotting_for_image("word" + locs(1), size) == ([], 1, 0)
+    for bad in ("word", "[[0,0,1,1]]", "x[[0,0,1709,924]]", "x[[0,0,1708,925]]"):
+        assert parse_spotting_for_image(bad, size) == ([], 0, 1)
+    quad = locs(0, 0, 1000, 0, 1000, 1000, 0, 1000)
+    assert parse_spotting_for_image("x[[0,0,1708,924]] y" + quad, size) == (
+        [[0, 0, 1708, 924], [0, 0, 1000, 1000]],
+        0,
+        0,
+    )
+
+
+def test_unlocated_line_does_not_hide_behind_another_region():
+    from ocrserver.element_ocr import parse_spotting_for_image
+
+    size = (1708, 924)
+    for coords in ("[[1,2,3,4]]", locs(1, 2, 3, 2, 3, 4, 1, 4)):
+        for value in (
+            "ok" + coords + "\nmissing",
+            "missing\nok" + coords,
+            "ok" + coords + " missing",
+        ):
+            assert parse_spotting_for_image(value, size) == ([[1, 2, 3, 4]], 0, 1)
+        assert parse_spotting_for_image("ok\n" + coords, size)[1:] == (0, 0)
+
+
+def test_malformed_coordinates_warn_even_next_to_a_valid_box():
+    for bad in ("[[-1,0,10,20]]", "[[0,0,10]]", "<|LOC_-1|>", "<|LOC_12"):
+        assert parse_spotting_output("x[[1,2,3,4]] " + bad) == ([[1, 2, 3, 4]], 0, 1)
+
+
 def test_element_images_follow_exif_orientation():
     """Phone photos store rotation in EXIF: recognize them upright, as shown."""
     import io

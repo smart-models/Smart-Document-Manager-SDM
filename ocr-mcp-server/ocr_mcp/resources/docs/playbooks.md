@@ -77,7 +77,8 @@ are MCP calls (`name` plus `arguments`) with concrete values.
 2. Call `ocr_recognize_image` with one source and task `ocr`, `table`, `formula`,
    `chart`, `spotting` or `seal`.
 3. Keep the returned markup. Spotting LOC boxes are normalised 0–1000 units, not
-   pixels. On `generation_truncated`, report the result as incomplete and do not
+   pixels. On `generation_truncated`, `generation_unverified`, or invalid or
+   incomplete spotting coordinates, report the result as partial and do not
    repeat the call automatically.
 
 ```json
@@ -95,7 +96,9 @@ are MCP calls (`name` plus `arguments`) with concrete values.
 ```
 
 1. For an archived parse pass its `json_ocr.json` key as `source_key`: the MCP
-   fetches the stored copy itself and `/chunk` runs no inference. A parse you
+   checks the manifest first and `/chunk` runs no inference. Report
+   `incomplete_ocr` and keep recovered text. Never bypass it by removing
+   warnings. `json_rag_incomplete_ocr` means no JSON RAG was exported. A parse you
    hold intact can go as `parsed_document`; one you would have to retype loses
    fields and characters. A local export's `response` object is the parse JSON.
 2. Show `options` with the console defaults (`max_tokens=512`, no overlap, strict,

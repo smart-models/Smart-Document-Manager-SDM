@@ -1,4 +1,4 @@
-"""Launch planning against the real GPU-only OCR service topology."""
+"""Launch planning for the supported OCR service topologies."""
 
 import json
 from dataclasses import asdict
@@ -366,3 +366,69 @@ def test_gpu_devices_invalid(value):
 
     with pytest.raises(ConfigurationError):
         parse_gpu_devices(value)
+
+
+def test_cpu_plan_starts_cpu_server_before_api():
+    result = build_plan({}, {"command": "up", "flag-cpu-only": "true"})
+    starts = [s.argv for s in result.steps if "--detach" in s.argv]
+    assert [a[-1] for a in starts] == ["ocr-cpu-vl", "ocr-api", "ocr-mcp"]
+    assert "--wait" in starts[0] and "--wait" in starts[1]
+    assert result.steps[0].argv[-4:] == ["build", "ocr-cpu-vl", "ocr-api", "ocr-mcp"]
+    assert result.resolved["mode"] == "cpu"
+    assert result.resolved["gpu_device"] == result.resolved["gpu_devices"] == ""
+    assert result.environment == {"OCR_CPU_ONLY": "true"}
+    assert "vllm" not in render_shell(result).lower()
+    assert "8081" not in render_shell(result)
+
+
+def test_cpu_commands_ignore_custom_vllm_image_and_keep_storage_order():
+    env = {
+        "OCR_CPU_ONLY": "true",
+        "OCR_VLLM_IMAGE": "custom",
+        "OCR_TUNING_OBJECTIVE": "throughput",
+        "COMPOSE_PROFILES": "storage",
+        "MCP_SERVER_ENABLED": "false",
+    }
+    for action in ("up", "build", "config", "pull", "verify", "urls"):
+        result = plan(action, env)
+        assert not result.warnings
+        assert "SDM_RUNTIME_ID" not in result.environment
+        assert "vllm" not in render_shell(result).lower()
+        assert "cpu" in render_shell(result).lower()
+        assert all(
+            "/repo with spaces/compose.cpu.yml" in step.argv for step in result.steps
+        )
+    pull = plan("pull", env)
+    assert pull.steps[0].argv[-4:] == ["build", "--pull", "ocr-cpu-vl", "ocr-api"]
+    assert pull.steps[1].argv[-3:] == ["pull", "seaweedfs", "storage-gateway"]
+    up = plan("up", env, **{"no-build": "true"})
+    assert [s.argv[-1] for s in up.steps] == [
+        "ocr-mcp",
+        "ocr-cpu-vl",
+        "storage-gateway",
+        "storage-init",
+        "ocr-api",
+    ]
+    assert all("build" not in s.argv for s in up.steps)
+
+
+@pytest.mark.parametrize(
+    "env,cli",
+    [
+        ({"OCR_GPU_DEVICE": "0"}, {"flag-cpu-only": "true"}),
+        ({"OCR_GPU_DEVICES": "0,2"}, {"flag-cpu-only": "true"}),
+        ({"OCR_CPU_ONLY": "true"}, {"process-gpu-device": "0"}),
+        ({"OCR_CPU_ONLY": "true"}, {"gpu-devices": "2,0"}),
+        ({"OCR_CPU_ONLY": "true"}, {"flag-archive-only": "true"}),
+        ({"OCR_ARCHIVE_ONLY": "true"}, {"flag-cpu-only": "true"}),
+        ({"OCR_CPU_ONLY": "maybe"}, {}),
+    ],
+)
+def test_cpu_refuses_incompatible_modes_and_explicit_gpus(env, cli):
+    with pytest.raises(ConfigurationError, match="CPU"):
+        plan(env={**ARCHIVE_ENV, **env}, **cli)
+
+
+def test_cpu_flag_for_restart_is_rejected():
+    with pytest.raises(ConfigurationError):
+        plan("restart", **{"flag-cpu-only": "true"})

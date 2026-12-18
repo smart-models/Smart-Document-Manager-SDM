@@ -102,7 +102,10 @@ async def test_list_storage_archives_forwards_query_params():
 async def test_list_storage_archives_reports_the_archived_source():
     item = ARCHIVE_LIST["items"][0]
     key = item["prefix"] + "input.pdf"
-    listing = {**ARCHIVE_LIST, "items": [item, {**item, "input_key": key}]}
+    listing = {
+        **ARCHIVE_LIST,
+        "items": [item, {**item, "input_key": key, "partial_ocr": True}],
+    }
     server, ctx, _ = storage_harness(lambda request: httpx.Response(200, json=listing))
     async with _client(server, ctx) as client:
         result = await client.call_tool(
@@ -111,6 +114,7 @@ async def test_list_storage_archives_reports_the_archived_source():
         assert not result.is_error, result.content[0].text
         assert result.structured_content == listing
         assert result.content[0].text.count("source ") == 1
+        assert result.content[0].text.count("Partial OCR") == 1
         assert f"source {key}" in result.content[0].text
 
 

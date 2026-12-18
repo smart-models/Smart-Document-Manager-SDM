@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
 
 from ocrserver.config import Settings
+from ocrserver.cpu_backend import completion_options
+from ocrserver.cpu_evidence import element_grid
 from ocrserver.element_ocr import (
     DEFAULT_MIN_PIXELS,
     TASK_PROMPTS,
@@ -152,6 +154,18 @@ class VllmClient:
         reason. Reject malformed response text/metadata as a controlled backend
         failure without exposing upstream response bodies.
         """
+        options = (
+            completion_options(max_pixels)
+            if self._settings.cpu_only
+            else {
+                "extra_body": {
+                    "mm_processor_kwargs": {
+                        "min_pixels": DEFAULT_MIN_PIXELS,
+                        "max_pixels": max_pixels,
+                    }
+                }
+            }
+        )
         resp = await self._client.chat.completions.create(
             model=self._settings.vllm_served_model,
             messages=[
@@ -168,12 +182,7 @@ class VllmClient:
             ],
             temperature=0.0,
             timeout=timeout,
-            extra_body={
-                "mm_processor_kwargs": {
-                    "min_pixels": DEFAULT_MIN_PIXELS,
-                    "max_pixels": max_pixels,
-                }
-            },
+            **options,
         )
         choices = getattr(resp, "choices", None)
         if not isinstance(choices, list) or not choices:
@@ -185,12 +194,14 @@ class VllmClient:
             raise BackendUnavailable("vLLM returned an invalid completion")
         if finish_reason is not None and not isinstance(finish_reason, str):
             raise BackendUnavailable("vLLM returned an invalid completion")
+        if self._settings.cpu_only and finish_reason == "stop":
+            content = content.removesuffix("</s>")
         return CompletionResult(text=content, finish_reason=finish_reason)
 
     async def recognize(
         self, image_b64: str, task: str, timeout: float
     ) -> CompletionResult:
-        """Recognize one task with at most one connection retry and no timeout retry.
+        """Retry a connection error once on GPU only. Never retry a timeout.
 
         Hold shared inference admission only while requesting a completion.
         Always release half-open probe ownership on success, failure or cancel.
@@ -202,9 +213,10 @@ class VllmClient:
             for attempt in range(2):
                 try:
                     async with self._sem:
-                        completion = await self._create_completion(
-                            image_b64, prompt, max_pixels, timeout
-                        )
+                        with element_grid(task):
+                            completion = await self._create_completion(
+                                image_b64, prompt, max_pixels, timeout
+                            )
                     self._breaker.record_success(owner)
                     self._on_up()
                     return completion
@@ -215,11 +227,16 @@ class VllmClient:
                     status = (
                         503 if exc.status_code in (429, 500, 502, 503, 504) else 502
                     )
-                    self._on_down()
+                    # The CPU readiness gate also admits documents. A rejected
+                    # prompt (e.g. context overflow) affects only that request.
+                    if status == 503 or not self._settings.cpu_only:
+                        self._on_down()
                     raise BackendUnavailable("vLLM HTTP failure", status) from exc
                 except APIConnectionError as exc:
                     self._breaker.record_connection_error(owner)
                     self._on_down()
+                    if self._settings.cpu_only:
+                        raise BackendUnavailable("CPU connection failed") from exc
                     if attempt:
                         raise BackendUnavailable(
                             "vLLM connection failed after retry"

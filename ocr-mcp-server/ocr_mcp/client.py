@@ -283,7 +283,7 @@ class UpstreamClient:
         self._raise_for_status(response, path)
         return response
 
-    async def chunk_request(self, path: str, *, json: dict) -> dict:
+    async def chunk_request(self, path: str, *, json: dict) -> tuple[dict, str | None]:
         """Send one optional RAG request with its own total deadline, no retry."""
         limit = self._settings.chunk_max_result_bytes
         try:
@@ -337,4 +337,4 @@ class UpstreamClient:
             raise ToolError("Unexpected RAG payload: expected valid JSON.") from exc
         if not isinstance(payload, dict):
             raise ToolError("Unexpected RAG payload: expected an object.")
-        return payload
+        return payload, incoming.headers.get("X-OCR-Scope")

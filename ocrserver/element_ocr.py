@@ -1,6 +1,6 @@
 """Element-level task prompts, spotting preprocessing, and box parsing.
 
-Preprocessing rules follow the PaddleOCR-VL-1.8 model card exactly. The task
+The CPU trial adds context to tightly cropped, large landscape labels. The task
 prompts and preprocessing rules come from that card,
 https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8, published by
 PaddlePaddle under the Apache License 2.0 (see NOTICE).
@@ -124,9 +124,23 @@ def load_image_pages(data: bytes, max_pages: int) -> tuple[list[Image.Image], in
         return pages, total
 
 
-def preprocess_for_spotting(img: Image.Image) -> Image.Image:
+def spotting_padding(size: tuple[int, int]) -> tuple[int, int] | None:
+    """Keep the original pixel density on small labels and full-page scans."""
+    w, h = size
+    if (
+        w >= SPOTTING_UPSCALE_THRESHOLD
+        and 3 * h <= 2 * w <= 6 * h
+        and DEFAULT_MAX_PIXELS < w * h <= 2 * DEFAULT_MAX_PIXELS
+    ):
+        return round(w * 0.35), round(h * 0.35)
+    return None
+
+
+def preprocess_for_spotting(img: Image.Image, padding=None) -> Image.Image:
     """2x LANCZOS upscale when both sides < 1500 px (model card spec)."""
     w, h = img.size
+    if padding:
+        return ImageOps.expand(img, border=padding, fill="white")
     if w < SPOTTING_UPSCALE_THRESHOLD and h < SPOTTING_UPSCALE_THRESHOLD:
         try:
             resample = Image.Resampling.LANCZOS
@@ -150,11 +164,41 @@ def parse_spotting_output(text: str) -> tuple[list[list[float]], int, int]:
     Legacy [[x1,y1,x2,y2]] rectangles retain their original coordinate values.
     Returns boxes, incomplete token count, and discarded invalid box count.
     """
+    return parse_spotting_for_image(text, None)
+
+
+def spotting_text(text: str) -> str:
+    """Extract the recognized label without either coordinate syntax."""
+    return _BOX_RE.sub("", _LOC_RE.sub("", text)).strip()
+
+
+def parse_spotting_for_image(
+    text: str, size: tuple[int, int] | None, *, source: tuple[int, int] | None = None
+) -> tuple[list[list[float]], int, int]:
+    """With a PNG size, also check legacy bounds and require text with geometry."""
     boxes = []
-    invalid = 0
+    margins = spotting_padding(source) if source else None
+
+    def intersects(box, units):
+        if not margins:
+            return True
+        for i, pad in enumerate(margins):
+            edge = units[i] * pad / (source[i] + 2 * pad)
+            if box[i + 2] <= edge or box[i] >= units[i] - edge:
+                return False
+        return True
+
+    label = spotting_text(text)
+    invalid = len(re.findall(r"\[\[\s*[+-]?\d|<\|LOC_", label))
     for match in _BOX_RE.finditer(text):
         box = [float(match[i]) for i in range(1, 5)]
-        if all(math.isfinite(v) for v in box) and box[0] <= box[2] and box[1] <= box[3]:
+        if (
+            all(math.isfinite(v) for v in box)
+            and box[0] < box[2]
+            and box[1] < box[3]
+            and (size is None or (box[2] <= size[0] and box[3] <= size[1]))
+            and (size is None or intersects(box, size))
+        ):
             boxes.append(box)
         else:
             invalid += 1
@@ -169,7 +213,20 @@ def parse_spotting_output(text: str) -> tuple[list[list[float]], int, int]:
                 continue
             xs = coords[i : i + 8 : 2]
             ys = coords[i + 1 : i + 8 : 2]
-            boxes.append([min(xs), min(ys), max(xs), max(ys)])
+            # A convex text quad turns strictly in one direction at every corner.
+            turns = [
+                (xs[k - 1] - xs[k - 2]) * (ys[k] - ys[k - 1])
+                - (ys[k - 1] - ys[k - 2]) * (xs[k] - xs[k - 1])
+                for k in range(4)
+            ]
+            if min(turns) <= 0 <= max(turns):
+                invalid += 1
+                continue
+            box = [min(xs), min(ys), max(xs), max(ys)]
+            if intersects(box, (1000, 1000)):
+                boxes.append(box)
+            else:
+                invalid += 1
 
     coords: list[float] = []
     last_end = 0
@@ -180,4 +237,19 @@ def parse_spotting_output(text: str) -> tuple[list[list[float]], int, int]:
         coords.append(float(match[1]))
         last_end = match.end()
     append_sequence(coords)
+    if size is not None:
+        if boxes and not label:
+            return [], incomplete, invalid + len(boxes)
+        if label and not (boxes or incomplete or invalid):
+            invalid = 1
+        if boxes and not (incomplete or invalid):
+            # A label may wrap onto the next line's coordinate sequence.
+            lines = [line.strip() for line in text.splitlines() if line.strip()]
+            for i, line in enumerate(lines):
+                if line.endswith(("|>", "]]")) and (
+                    _LOC_RE.search(line) or _BOX_RE.search(line)
+                ):
+                    continue
+                if i + 1 == len(lines) or spotting_text(lines[i + 1]):
+                    invalid += 1
     return boxes, incomplete, invalid

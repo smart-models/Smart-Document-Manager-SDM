@@ -1,0 +1,26 @@
+# Linux x86-64 CPU qualification. Dockerfile.cpu verifies the cp311 wheel.
+paddlepaddle==3.2.1
+paddlex==3.8.0
+fastapi==0.146.0
+starlette==1.9.0
+pydantic==2.13.4
+python-multipart==0.0.32
+uvicorn[standard]==0.34.0
+prometheus-client==0.21.1
+openai==1.63.0
+pypdfium2==4.30.1
+Pillow==13.0.0
+certifi==2026.10.19
+soupsieve==4.1.1
+opt-einsum==3.3.0
+networkx==3.6.1
+safetensors==0.8.0
+protobuf==7.36.2
+paddleocr[doc-parser]==3.8.0
+httpx==0.28.1
+psutil==6.1.1
+tokenizers==0.23.2
+rfc8785==0.1.4
+regex==2026.9.10
+jsonschema==4.26.0
+boto3==1.43.103

@@ -67,7 +67,7 @@ class FakeRecognizer:
 
     async def recognize(self, image, task, timeout):
         self.tasks.append(task)
-        text = "fixture [[1,2,3,4]]" if task == "spotting" else "fixture"
+        text = "fixture [[0,0,2,2]]" if task == "spotting" else "fixture"
         return CompletionResult(text, "stop")
 
 
@@ -163,7 +163,10 @@ async def test_real_api_via_mcp_with_fake_inference(monkeypatch):
                 assert not result.is_error
                 assert result.structured_content["task"] == task
                 if task == "spotting":
-                    assert result.structured_content["boxes"] == [[1, 2, 3, 4]]
+                    assert result.structured_content["boxes"] == [[0, 0, 2, 2]]
+                    assert result.structured_content["spotting_input_size"] == [2, 2]
+                else:
+                    assert "spotting_input_size" not in result.structured_content
             assert recognizer.tasks == list(ELEMENT_TASKS)
             metrics = await client.read_resource("ocr://metrics")
             assert "ocr_" in metrics.contents[0].text

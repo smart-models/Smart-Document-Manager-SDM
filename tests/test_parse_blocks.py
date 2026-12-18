@@ -430,3 +430,33 @@ async def test_bgr_arrays_released_before_next_render(monkeypatch):
     )
     assert response.status_code == 200
     assert alive == [0, 0, 0]
+
+
+async def test_verifier_observes_truncation_and_submission(tmp_path):
+    import json
+
+    app = create_app(
+        Settings(cpu_only=True),
+        BlockPipeline(),
+        FakeRecognizer(),
+        verification_dir=tmp_path,
+    )
+    key = "e" * 32
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/parse",
+            json=dict(pdf_base64=base64.b64encode(a4_pdf(3)).decode(), max_pages=2),
+            headers={"X-SDM-Trial": key},
+        )
+    assert response.status_code == 200
+    trace = json.loads((tmp_path / (key + ".jsonl")).read_text())
+    assert [b["stage"] for b in trace["batches"]] == [
+        "admitted",
+        "truncated",
+        "sent",
+        "completed",
+        "completed",
+    ]
+    assert trace["batches"][2]["indices"] == [0, 1]

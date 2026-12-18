@@ -1012,6 +1012,7 @@ bash stack.sh up --wait</code></pre>
     <details id="cli-references"><summary>Technical references for the person running the app</summary><div class="detail-body"><ul><li><a href="../scripts/README.md">The launcher reference — every command and flag</a></li><li><a href="../ocrserver/README.md">API endpoints and service behavior</a></li><li><a href="../vllm/README.md">GPU tiering and the model server</a></li><li><a href="../storage/README.md">The optional S3 storage profile</a></li></ul></div></details>
   </div>
 </section>
+<aside class="wrap"><h2>Experimental CPU mode</h2><p>Use <code>-CpuOnly</code> or <code>--cpu-only</code> with <code>up</code> to change mode. Clear explicit GPU and archive-only settings first. Restart retains the selected mode. To restore GPU operation, disable CPU mode and use the previous device selection with <code>up</code>. Preserve the volumes.</p></aside>
 </main>
 <footer class="site-footer"><div class="wrap footer-inner"><span>Smart Document Manager <span aria-hidden="true">/</span> Guide <span aria-hidden="true">·</span> v1.1.0</span><nav class="footer-links" aria-label="Footer"><a href="getting-started.html">Getting started</a><a href="cli.html">CLI</a><a href="environment.html">Environment</a><a href="architecture.html">Architecture</a><a href="document-pipeline.html">Document pipeline</a><a href="rag-chunking.html">RAG chunking</a><a href="#top">Back to top ↑</a></nav></div></footer>
 <script>

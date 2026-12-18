@@ -296,3 +296,59 @@ def test_group_secret_rejects_build_sources(tmp_path, monkeypatch):
     assert validate_tokens(
         configured(OCR_GPU_DEVICES="0,2", OCR_GPU_INTERNAL_SECRET_FILE=str(path))
     )
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("OCR_GPU_DEVICE", "0"),
+        ("OCR_GPU_DEVICES", "0,1"),
+        ("OCR_ARCHIVE_ONLY", "true"),
+        ("OCR_VLLM_SERVED_MODEL_NAME", "bad-alias"),
+        ("OCR_VLLM_MODEL_REVISION", "bad-revision"),
+        ("OCR_VL_LANES", "2"),
+        ("OCR_VLLM_MAX_NUM_SEQS", "2"),
+        ("OCR_PAGE_PARALLELISM", "2"),
+        ("OCR_VL_MAX_INFLIGHT", "0"),
+        ("OCR_TABLE_REREAD", "false"),
+        ("OCR_CPU_VL_THREADS", "-1"),
+        ("OCR_CPU_VL_THREADS", "1.5"),
+        ("OCR_CPU_VL_CPUS", "0"),
+        ("OCR_CPU_VL_CPUS", "NaN"),
+        ("OCR_CPU_PAGE_TIMEOUT", "0"),
+        ("OCR_CPU_PAGE_TIMEOUT", "-1"),
+        ("OCR_CPU_REQUEST_TIMEOUT", "NaN"),
+        ("MCP_CPU_HTTP_TIMEOUT", "inf"),
+        ("MCP_CPU_CHUNK_HTTP_TIMEOUT", "1949"),
+        ("MCP_CPU_HTTP_TIMEOUT", "1800"),
+        ("SDM_RUNTIME_ID", "managed-by-gpu"),
+    ],
+)
+def test_cpu_preflight_rejects_hidden_overrides(key, value):
+    values = configured(OCR_CPU_ONLY="true", **{key: value})
+    errors = validate_tokens(values)
+    assert any(key in error for error in errors)
+    assert "secret" not in str(errors)
+
+
+def test_cpu_preflight_keeps_shared_defaults_and_auth():
+    config = configured(
+        OCR_CPU_ONLY="true",
+        OCR_VL_MAX_INFLIGHT="16",
+        OCR_AUTOTUNE="quick",
+        OCR_HF_CACHE_DIR="/app/model_cache/hf",
+    )
+    assert not validate_tokens(config)
+    config["MCP_API_TOKENS"] = "api-secret:agent"
+    assert validate_tokens(config)
+
+
+def test_cpu_live_timeout_tracks_the_selected_mode():
+    from scripts.stack_core import live_timeout
+
+    env = {"MCP_CPU_HTTP_TIMEOUT": "2000", "MCP_CPU_CHUNK_HTTP_TIMEOUT": "2100"}
+    assert live_timeout(env) == 660
+    assert live_timeout({"OCR_CPU_ONLY": "true"}) == 1860
+    env["OCR_CPU_ONLY"] = "true"
+    assert live_timeout(env) == 2000
+    assert live_timeout(env, mcp=True) == 2100

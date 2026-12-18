@@ -108,6 +108,125 @@ async def test_original_parse_does_not_chunk_and_new_parse_returns_rag():
     }
 
 
+@pytest.mark.parametrize("route", ["/chunk", "/parse/chunks"])
+@pytest.mark.parametrize("accept", [False, True])
+@pytest.mark.parametrize("failure", ["unknown", "length", "missing"])
+async def test_incomplete_generation_blocks_indexing(
+    monkeypatch, route, accept, failure
+):
+    import base64
+    from test_parse_blocks import a4_pdf, use_engine_doubles
+
+    use_engine_doubles(monkeypatch)
+
+    class Incomplete(TextPipeline):
+        async def parse_document(self, *args, **kwargs):
+            pages = await super().parse_document(*args, **kwargs)
+            if failure == "missing":
+                pages.pop()
+            else:
+                pages[0]["quality"] = {"generations": [{"finish_reason": failure}]}
+            return pages
+
+    runtime = InlineRuntime()
+    app = create_app(Settings(), Incomplete(), FakeRecognizer(), chunk_runtime=runtime)
+    body = {"pdf_base64": base64.b64encode(a4_pdf(3)).decode()}
+    if accept:
+        body["max_pages"] = 2
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://test"
+    ) as client:
+        if route == "/chunk":
+            parsed = (await client.post("/parse", json=body)).json()
+            body = {"parsed_document": parsed, "accept_truncated": accept}
+        response = await client.post(
+            route, json={**body, "options": {"max_tokens": 512}}
+        )
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["code"] == "incomplete_ocr"
+    assert "chunks" not in response.json()
+    assert runtime.calls == []
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "page_failed",
+        "pages_unprocessed",
+        "generation_unverified",
+        "generation_truncated",
+    ],
+)
+def test_chunk_engine_rejects_partial_warning_even_with_valid_blocks(code):
+    source = document(("text", "available"))
+    source["warnings"] = [{"code": code, "message": "incomplete"}]
+    with pytest.raises(ChunkError) as raised:
+        chunk_document(
+            source, ChunkOptions(max_tokens=512), WordTokenizer(), accept_truncated=True
+        )
+    assert raised.value.code == "incomplete_ocr"
+    assert raised.value.details["reason"] == code
+
+
+def test_accepted_truncation_cannot_be_renamed_complete_by_an_explicit_scope():
+    source = document(("text", "available"))
+    source["warnings"] = [{"code": "pages_truncated", "message": "prefix"}]
+    with pytest.raises(ChunkError) as raised:
+        chunk_document(
+            source,
+            ChunkOptions(max_tokens=512),
+            WordTokenizer(),
+            accept_truncated=True,
+            scope={
+                "kind": "complete_document",
+                "origin": "full_parse",
+                "total_pages": 1,
+                "requested_max_pages": None,
+            },
+        )
+    assert raised.value.code == "incomplete_ocr"
+
+
+async def test_page_selection_with_no_original_count_is_not_a_page_prefix():
+    app, _, _ = setup()
+    source = document(("text", "available"))
+    source["pages"].append({**source["pages"][0], "page": 3})
+    body = {
+        "parsed_document": source,
+        "accept_truncated": True,
+        "options": {"max_tokens": 512},
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://test"
+    ) as client:
+        response = await client.post("/chunk", json=body)
+        assert response.status_code == 200
+        scope = response.json()["chunks"][0]["document_context"]["scope"]
+        assert scope["kind"] == "provided_document"
+        assert scope["selected_pages"] == [1, 3]
+        source["warnings"] = [
+            {
+                "code": "pages_truncated",
+                "message": "prefix",
+                "details": {"max_pages": 2, "total_pages": 4},
+            }
+        ]
+        response = await client.post("/chunk", json=body)
+        assert response.status_code == 422
+        assert response.json()["detail"]["code"] == "incomplete_ocr"
+        source["pages"][1]["page"] = 2
+        response = await client.post("/chunk", json=body)
+        assert response.status_code == 200
+        assert (
+            response.json()["chunks"][0]["document_context"]["scope"]["kind"]
+            == "page_prefix"
+        )
+        source["pages"].pop()
+        response = await client.post("/chunk", json=body)
+        assert response.status_code == 422
+        assert response.json()["detail"]["code"] == "incomplete_ocr"
+
+
 async def test_strict_conflict_never_returns_partial_chunks():
     app, _, _ = setup()
     async with httpx.AsyncClient(
@@ -292,6 +411,35 @@ async def test_validation_errors_are_documented_and_do_not_echo_ocr_text():
     assert isinstance(response.json()["detail"], list)
     assert "private OCR content" not in response.text
     assert runtime.calls == []
+
+
+@pytest.mark.parametrize(
+    "limit, expected", [(1, "page_prefix"), (2, "complete_document")]
+)
+async def test_projected_parse_reports_scope_without_adding_metadata(
+    monkeypatch, limit, expected
+):
+    import base64
+    from test_parse_blocks import a4_pdf, use_engine_doubles
+
+    use_engine_doubles(monkeypatch)
+    app, _, _ = setup(Settings(cors_origins="http://browser"))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/parse/chunks",
+            headers={"Origin": "http://browser"},
+            json={
+                "pdf_base64": base64.b64encode(a4_pdf(2)).decode(),
+                "max_pages": limit,
+                "options": {"max_tokens": 512, "metadata_fields": []},
+            },
+        )
+    assert response.status_code == 200
+    assert response.headers.get("X-OCR-Scope") == expected
+    assert "X-OCR-Scope" in response.headers["access-control-expose-headers"]
+    assert set(response.json()["chunks"][0]) == {"id", "text", "token_count"}
 
 
 async def test_direct_parse_requires_an_explicit_choice_of_truncated_prefix():

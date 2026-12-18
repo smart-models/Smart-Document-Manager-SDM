@@ -87,3 +87,10 @@ test("monitor clears tooltip and keyboard selection after refresh and restart", 
   await page.locator("#mon-reset").click();
   await expect(page.locator("#mon-chart-tip")).toBeHidden();
 });
+test("CPU readiness is visible in both status panels", async ({ page }) => {
+  await page.route("**/health", route => route.fulfill({ json: { ...HEALTH, mode:"ocr", ocr_enabled:true,
+    inference_backend:"llama.cpp", backend_status:"reachable", vllm:"disabled" } }));
+  await openHealthyConsole(page, "#monitor");
+  await expect(page.locator("#conn-health-detail")).toContainText("llama.cpp reachable");
+  await expect(page.locator("#mon-badges")).toContainText("llama.cpp");
+});

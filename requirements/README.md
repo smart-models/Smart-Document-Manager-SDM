@@ -28,6 +28,7 @@ back into existing Dockerfiles as constraints. vLLM has its own Python version.
 | Path | Role | Change it when |
 |---|---|---|
 | `api.txt` | API direct pins | API runtime dependencies change |
+| `api-cpu.txt` | Linux x86-64 Python dependencies for `ocr-api-cpu` and `cpu-trial` in `Dockerfile.cpu` | Requalifying the isolated [CPU trial](../benchmarks/README.md#cpu-qualification-on-linux-x86-64) |
 | `../ocr-mcp-server/pyproject.toml` | MCP runtime/build dependencies | MCP dependencies change |
 | `test.txt` | Lightweight API/MCP test dependencies | Test imports or duplicated runtime pins change |
 | `benchmark.txt` | Host-only dataset downloader | Benchmark dataset tooling changes |
@@ -103,6 +104,34 @@ remain actionable. Current rationale and expiring decisions live in
 [`audit-triage.json`](audit-triage.json).
 
 ## Recipes
+
+### Experimental CPU images
+
+Build both targets from the repository root. These local tags keep the NVIDIA
+images intact. Qualification on hardware without NVIDIA is pending.
+
+```text
+docker build -f Dockerfile.cpu --target ocr-api-cpu -t ocr-api:cpu .
+docker build -f Dockerfile.cpu --target cpu-server -t ocr-cpu-vl:latest .
+docker run --rm --pull=never --network=none --read-only --cap-drop=ALL ocr-api:cpu python -m cpu.assets verify --target api
+docker run --rm --pull=never --network=none --read-only --cap-drop=ALL ocr-cpu-vl:latest python -c "from cpu_server import ROOT, server_assets, verify; verify(ROOT, server_assets())"
+```
+
+The API and storage bootstrap share the first image. Capture the CPU Python
+inventory from that image. Its build verifies the pinned PaddlePaddle CPU wheel
+and installs LibreOffice and fonts. Only the layout model and tokenizer belong
+in its model directory. The native recognizer is confined to `cpu-trial`.
+
+The private server uses llama.cpp built from a checksum-pinned archive with
+OpenBLAS and the fast vision patch. The `cpu-control` target retains the
+unmodified control for the benchmark recipes. The integrated `cpu-server`
+uses the embedded chat template and an expanded projector. The build checks
+the upstream hashes in [models.json](../cpu/models.json) before changing
+the image pixel ceiling. Both build and startup check the resulting projector
+against the digest in [cpu_server.py](../cpu_server.py). A new llama.cpp
+revision, patch, model or projector needs a fresh qualification run.
+
+### Image inventory and runtime checks
 
 **Refresh an inventory:** build and verify the target image, record its image ID
 with `docker image inspect <image> --format '{{.Id}}'`, then obtain distributions

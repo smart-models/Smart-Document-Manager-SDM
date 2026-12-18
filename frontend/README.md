@@ -82,6 +82,11 @@ Run all commands from `frontend/`:
 
 ## Behaviour contracts
 
+The status bar and Monitoring show the selected backend when health reports
+`inference_backend` and `backend_status`. Older services retain the vLLM
+indicator. CPU inference stays available while vLLM is disabled if the
+server reports healthy OCR and the CPU backend is reachable.
+
 - The console never embeds external CDN scripts, stylesheets, or fonts; all
   assets are served from `/assets/` so the UI works offline and under strict CSP.
 - Mocked Playwright specs (`--project=mock`) must not depend on a running
@@ -94,12 +99,23 @@ Run all commands from `frontend/`:
   snapshot until three in a row fail; a 404 (entry gone) shows dashes at once;
   elapsed always stays local, and a poll reply arriving after the request ends
   is ignored. The screen-reader status line announces completed blocks only.
-- PARSE results show metric tiles and the viewer but no warning rows (warnings
-  stay in the response and the downloaded `json_ocr`); a `storage` tile reads
+- PARSE and OCR announce **Partial OCR** on page errors, missing pages, truncated
+  or unverified generation and invalid or incomplete spotting coordinates.
+  The spotting overlay and region list scale legacy rectangles from
+  `spotting_input_size` and LOC envelopes from 0–1000 to upright image pixels.
+  Older responses without the dimensions use the historical 2× enlargement
+  when both sides are below 1500 px. Empty spotting reports “Nessuna regione
+  rilevata” without a success or error announcement.
+  PARSE shows warning rows with context for partial results. The downloaded
+  `json_ocr` retains all warnings. With `json_rag_incomplete_ocr`, the server
+  returns `json_rag=null` and only the other requested formats download.
+  The `storage` tile reads
   `X-OCR-Storage-Status`/`X-OCR-Job-Id`: `stored · <job id>`, `failed`, `off`,
   or `—` for servers that do not send it.
-- A selected json_rag whose `metadata.unprocessed_pages` is non-empty gets a
-  `partial` tile in the RAG tab.
+- Storage and RAG keep the partial warning visible when reopening an archive.
+  RAG also checks legacy manifest warnings and JSON RAG metadata, including
+  `failed_pages` and `unprocessed_pages`. Refining partial results still leaves
+  gaps. Never index them as a complete document.
 - When `/health` reports `mode: "archive_only"` (or `ocr_enabled: false`), the
   connection bar stays HEALTHY with `archive-only · vllm disabled` in its
   detail, the Parse and OCR tabs are hidden (hash and arrow-key navigation

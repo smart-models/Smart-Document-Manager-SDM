@@ -56,6 +56,7 @@ param(
     # Archive-only reads stored archives with no vLLM container and no GPU;
     # OCR_ARCHIVE_ONLY in the env file is the configured default it forces on.
     [switch]$ArchiveOnly,
+    [switch]$CpuOnly,
 
     [switch]$Follow,
     [switch]$Volumes,
@@ -150,6 +151,7 @@ Options, listed under the command that accepts them:
   up      -NoBuild  -Wait  -WaitTimeout <seconds>  -SkipVerify
   up/config  -Frontend / -NoFrontend  -GpuDevice <index>
   up/config/verify  -GpuDevices <list>
+  up/config/verify/build/pull/urls  -CpuOnly  run OCR on CPU (OCR_CPU_ONLY=true)
   config  -ShowSecrets
   logs    -Tail <lines>  -Follow  -Since <time>  -Service <name>
   down    -Volumes  -RemoveOrphans  -Yes
@@ -239,7 +241,7 @@ function Test-ComposeVersionSupported {
 # the switch overrides are listed by the commands whose plan they change,
 # which includes verify because they change what its token preflight checks.
 $globalOptions = @("dry-run", "env-file", "project-name")
-$switchOptions = @("no-mcp", "mcp", "archive-only")
+$switchOptions = @("no-mcp", "mcp", "archive-only", "cpu-only")
 $allowedOptions = @{
     "up"     = @(
         "no-build", "wait", "wait-timeout",
@@ -252,7 +254,7 @@ $allowedOptions = @{
         $switchOptions + $globalOptions
     "build"   = @() + $switchOptions + $globalOptions
     "pull"    = @() + $switchOptions + $globalOptions
-    "restart" = @() + $switchOptions + $globalOptions
+    "restart" = @("no-mcp", "mcp", "archive-only") + $globalOptions
     "urls"    = @() + $switchOptions + $globalOptions
     "logs"   = @("tail", "follow", "service", "since") + $globalOptions
     "status" = @() + $globalOptions
@@ -283,6 +285,7 @@ $optionDisplayNames = @{
     "no-mcp"            = "-NoMcp"
     "mcp"               = "-Mcp"
     "archive-only"      = "-ArchiveOnly"
+    "cpu-only"          = "-CpuOnly"
 }
 
 $script:dryRunIndex = 0
@@ -360,6 +363,7 @@ if ($DryRun) { $providedOptions += "dry-run" }
 if ($NoMcp) { $providedOptions += "no-mcp" }
 if ($Mcp) { $providedOptions += "mcp" }
 if ($ArchiveOnly) { $providedOptions += "archive-only" }
+if ($CpuOnly) { $providedOptions += "cpu-only" }
 if ($Follow) { $providedOptions += "follow" }
 if ($Volumes) { $providedOptions += "volumes" }
 if ($RemoveOrphans) { $providedOptions += "remove-orphans" }
@@ -673,6 +677,7 @@ try {
         @("flag-mcp", $Mcp),
         @("flag-no-mcp", $NoMcp),
         @("flag-archive-only", $ArchiveOnly),
+        @("flag-cpu-only", $CpuOnly),
         @("flag-frontend", $Frontend),
         @("flag-no-frontend", $NoFrontend)
     )) {
@@ -726,14 +731,20 @@ try {
         $lines += "MCP_SERVER_ENABLED=$resolvedMcpServerEnabled"
         $lines += "OCR_GPU_DEVICE=$($plan.resolved.gpu_device)"
         $lines += "OCR_GPU_DEVICES=$($plan.resolved.gpu_devices)"
+        $tokenOptions = @()
+        $securityOptions = @("--env-file", $runtimeEnvFile)
+        if ($plan.resolved.mode -eq "cpu") {
+            $lines += "OCR_CPU_ONLY=true"
+            $tokenOptions += "--cpu-only"
+            $securityOptions += "--cpu-only"
+        }
         $lines -join "`n" |
-            & $preflightPython (Join-Path $scriptsDir "verify_token_config.py")
+            & $preflightPython (Join-Path $scriptsDir "verify_token_config.py") @tokenOptions
         if ($LASTEXITCODE -ne 0) { exit 2 }
 
         # The compose hardening invariants used to run against .env.example
         # only, by hand. Running them against the operator's own env file is
         # the point.
-        $securityOptions = @("--env-file", $runtimeEnvFile)
         if ($plan.resolved.gpu_devices) {
             $securityOptions += @("--overlay", $plan.resolved.gpu_overlay)
         }
@@ -741,6 +752,10 @@ try {
             Join-Path $scriptsDir "verify_compose_security.py"
         ) @securityOptions
         if ($LASTEXITCODE -ne 0) { exit 2 }
+    }
+
+    foreach ($message in @($plan.messages)) {
+        if ($message) { [Console]::Error.WriteLine($message) }
     }
 
     # -DryRun skips verifiers, so it reports what verification would do
@@ -776,10 +791,6 @@ try {
     foreach ($warning in @($plan.warnings)) {
         if ($warning) { [Console]::Error.WriteLine("[WARN] $warning") }
     }
-    foreach ($message in @($plan.messages)) {
-        if ($message) { [Console]::Error.WriteLine($message) }
-    }
-
     foreach ($step in @($plan.steps)) {
         $stepArgv = @($step.argv)
         if ($DryRun) {

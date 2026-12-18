@@ -25,7 +25,13 @@ def launcher(request):
 @pytest.fixture
 def stub(tmp_path, monkeypatch):
     # Keep persistent project state and device discovery isolated from the host.
-    for name in ("OCR_GPU_DEVICE", "OCR_GPU_DEVICES", "COMPOSE_PROJECT_NAME"):
+    for name in (
+        "OCR_GPU_DEVICE",
+        "OCR_GPU_DEVICES",
+        "COMPOSE_PROJECT_NAME",
+        "OCR_CPU_ONLY",
+        "OCR_ARCHIVE_ONLY",
+    ):
         monkeypatch.delenv(name, raising=False)
     repo = tmp_path / "test repo"
     repo.mkdir()
@@ -34,6 +40,7 @@ def stub(tmp_path, monkeypatch):
         "stack.sh",
         "compose.yml",
         "compose.archive-only.yml",
+        "compose.cpu.yml",
         ".env.example",
     ):
         shutil.copyfile(support.REPOSITORY_ROOT / name, repo / name)
@@ -88,6 +95,9 @@ def test_verify_does_not_need_daemon_and_never_sends_tokens_on_argv(launcher, st
         ["up", "--gpu-devices", "1,1"],
         ["up", "--gpu-devices", "0,2", "--gpu-device", "1"],
         ["restart", "--gpu-devices", "0,2"],
+        ["restart", "--cpu-only"],
+        ["down", "--cpu-only"],
+        ["up", "--cpu-only", "--archive-only"],
         ["build", "--gpu-device", "1"],
         ["up", "--archive-only", "--gpu-device", "1"],
         ["status", "--archive-only"],
@@ -479,3 +489,58 @@ def test_throughput_requires_cold_start_before_changes(launcher, stub):
     assert result.returncode == 2
     assert not any(" up " in f" {line} " for line in result.invocations)
     assert any(" ps " in f" {line} " for line in result.invocations)
+
+
+@pytest.mark.parametrize("command", ["up", "config", "verify", "build", "pull", "urls"])
+def test_cpu_only_shell_parity_without_daemon_or_hardware(command, stub):
+    if support.bash_executable() is None or support.powershell_executable() is None:
+        pytest.skip("Parity requires Bash and PowerShell")
+    stub["env"].update(STACK_STUB_OTHER_EXIT="29", STACK_STUB_INFO_EXIT="29")
+    (stub["stub_dir"] / "nvidia-smi").write_text("#!/bin/sh\nexit 30\n", newline="\n")
+    (stub["stub_dir"] / "nvidia-smi.cmd").write_text("@exit /b 30\n")
+    args = [command, "--cpu-only", "--dry-run"]
+    bash = support.run_bash_launcher(args, **stub)
+    ps = support.run_powershell_launcher(args, **stub)
+    assert bash.returncode == ps.returncode == 0, (bash.stderr, ps.stderr)
+    assert bash.stdout.replace("\\", "/") == ps.stdout.replace("\\", "/")
+    for result in (bash, ps):
+        assert all(
+            "compose version" in line or "config --environment" in line
+            for line in result.invocations
+        )
+        assert "cpu" in result.stderr.lower()
+        assert "vllm" not in result.stdout.lower()
+        assert "fake-" not in result.stdout + result.stderr
+        if command not in ("urls", "verify"):
+            assert "compose.cpu.yml" in result.stdout
+    assert not (support.STACK_SH.parent / ".sdm-gpu").exists()
+
+
+def test_cpu_transition_build_failure_and_recovery(launcher, stub, tmp_path):
+    project = support.STACK_SH.parent / ".sdm-gpu/projects/smart-document-manager.json"
+    initial = launcher(["up", "--skip-verify"], **stub)
+    assert initial.returncode == 0, initial.stderr
+    old = project.read_bytes(), project.with_suffix(".yml").read_bytes()
+    stub["env"]["STACK_STUB_FAIL_OPERATION"] = "build"
+    run = launcher(["up", "--cpu-only", "--skip-verify"], **stub)
+    assert run.returncode == 19, run.stderr
+    assert old == (project.read_bytes(), project.with_suffix(".yml").read_bytes())
+    assert not any(line.startswith("ps ") for line in run.invocations)
+    del stub["env"]["STACK_STUB_FAIL_OPERATION"]
+    run = launcher(["up", "--cpu-only", "--skip-verify"], **stub)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(project.read_bytes())["mode"] == "cpu"
+    assert "ocr-cpu-vl" in project.with_suffix(".yml").read_text(encoding="utf-8")
+    with Path(stub["env"]["STACK_STUB_ENVIRONMENT_FILE"]).open("a") as handle:
+        handle.write("OCR_GPU_DEVICES=1,3\nOCR_ARCHIVE_ONLY=true\n")
+    restart = launcher(["restart"], **stub)
+    assert restart.returncode == 0, restart.stderr
+    assert any("restart ocr-cpu-vl ocr-api" in line for line in restart.invocations)
+    (support.STACK_SH.parent / ".env").write_text("BROKEN='unterminated\n")
+    stub["env"]["PATH"] = support.python_free_path(tmp_path / "without python")
+    for command in ("logs", "status", "down"):
+        run = launcher([command], **stub)
+        assert run.returncode == 0, run.stderr
+        assert any("smart-document-manager.yml" in line for line in run.invocations)
+        assert not any("--volumes" in line for line in run.invocations)
+    assert not project.exists()

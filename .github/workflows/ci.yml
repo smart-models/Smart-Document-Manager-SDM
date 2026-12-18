@@ -294,6 +294,11 @@ jobs:
             docker build --check --target ocr-api .
             docker build --check --target ocr-mcp .
             docker build --check -f Dockerfile.vllm .
+            docker build --check -f Dockerfile.cpu --target cpu-server .
+            docker build --check -f Dockerfile.cpu --target ocr-api-cpu .
+            docker compose --env-file .env.example -f compose.yml -f compose.cpu.yml config --quiet
+            docker compose --env-file .env.example -f compose.yml -f compose.cpu.yml --profile storage config --quiet
+            python scripts/verify_compose_security.py --env-file .env.example --cpu-only
             docker compose --env-file .env.example config --quiet
             docker compose --env-file .env.example --profile storage config --quiet
             python scripts/verify_compose_security.py --env-file .env.example

@@ -135,7 +135,7 @@ async def test_multiple_frames_are_rejected_but_parse_keeps_them(format):
 
 
 async def test_invalid_spotting_returns_warning_and_preserves_text():
-    text = "bad [[" + "9" * 400 + ",1,2,3]] good [[1,2,3,4]]"
+    text = "bad [[" + "9" * 400 + ",1,2,3]] good [[0,0,2,2]]"
 
     class Recognizer:
         async def recognize(self, *args):
@@ -150,7 +150,7 @@ async def test_invalid_spotting_returns_warning_and_preserves_text():
         )
     assert response.status_code == 200
     assert response.json()["result"] == text
-    assert response.json()["boxes"] == [[1, 2, 3, 4]]
+    assert response.json()["boxes"] == [[0, 0, 2, 2]]
     assert response.json()["warnings"][0]["code"] == "spotting_invalid_coordinates"
 
 

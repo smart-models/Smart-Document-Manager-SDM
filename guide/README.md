@@ -103,6 +103,10 @@ are distinct from Compose settings. Tests compare exact names, values and state.
 
 ## Behaviour contracts
 
+The experimental CPU sections describe explicit opt-in, private inference
+and recovery. Keep the sample variables synchronized with the template and
+copy each updated page into MCP resources.
+
 - Keep both shell columns visible, including narrow screens and print; the
   environment shell picker dims rather than hides the other shell.
 - Preserve IDs; changing one can break another page, README or MCP reference.

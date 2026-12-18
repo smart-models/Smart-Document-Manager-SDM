@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from dataclasses import dataclass, replace
+from itertools import count
 import math
 import time
 
@@ -74,7 +75,9 @@ class DocumentPool:
         self._nodes = {i: Worker(i, False, False, 0, 0) for i in devices}
         self._waiters = deque()
         self._draining = set()
-        self._released_at = dict.fromkeys(devices, 0.0)
+        # A poll and a later release can share one monotonic clock tick.
+        self._events = count(1)
+        self._released_at = dict.fromkeys(devices, 0)
         self._blocked_since = {}
         self._limits = dict.fromkeys(devices, Report(False, False))
         self._elements = dict.fromkeys(devices, 0)
@@ -106,11 +109,15 @@ class DocumentPool:
             self.stats["gpu_workers_ready"], len(self._nodes), self._started
         )[1]
 
+    def begin_probe(self) -> int:
+        """Order a probe against releases before awaiting the worker responses."""
+        return next(self._events)
+
     async def report(self, gpu: int, ready: bool, *, idle: bool = True):
         """Apply one observation for an individual device."""
-        await self.update({gpu: Report(ready, idle)}, time.monotonic())
+        await self.update({gpu: Report(ready, idle)}, probe_id=self.begin_probe())
 
-    async def update(self, snapshot: dict[int, Report], observed_at: float):
+    async def update(self, snapshot: dict[int, Report], *, probe_id: int):
         """Publish a complete poll atomically and ignore pre-cancellation probes."""
         async with self._condition:
             for gpu, report in snapshot.items():
@@ -121,14 +128,14 @@ class DocumentPool:
                     and not idle
                     and not node.occupied
                     and not self._elements[gpu]
-                    and observed_at >= self._released_at[gpu]
+                    and probe_id > self._released_at[gpu]
                 ):
                     # The coordinator may have restarted while this worker was
                     # still serving a previous generation. Wait for a fresh idle.
-                    self._blocked_since.setdefault(gpu, observed_at)
+                    self._blocked_since.setdefault(gpu, probe_id)
                     self._nodes[gpu] = replace(node, ready=False)
                 if gpu in self._blocked_since:
-                    if not (idle and ready and observed_at >= self._blocked_since[gpu]):
+                    if not (idle and ready and probe_id > self._blocked_since[gpu]):
                         continue
                     del self._blocked_since[gpu]
                     if gpu in self._draining:
@@ -170,9 +177,9 @@ class DocumentPool:
         """Quarantine an uncertain POST without losing an active document lease."""
         async with self._condition:
             self._elements[gpu] -= 1
-            self._released_at[gpu] = time.monotonic()
+            self._released_at[gpu] = next(self._events)
             if uncertain:
-                self._blocked_since[gpu] = time.monotonic()
+                self._blocked_since[gpu] = self._released_at[gpu]
                 self._nodes[gpu] = replace(self._nodes[gpu], ready=False)
             else:
                 self._cost[gpu] = 0.75 * self._cost[gpu] + 0.25 * seconds
@@ -213,11 +220,11 @@ class DocumentPool:
             node = self._nodes[gpu]
             if not node.occupied or gpu in self._draining:
                 raise RuntimeError("GPU was not reserved")
-            self._released_at[gpu] = time.monotonic()
+            self._released_at[gpu] = next(self._events)
             rate = node.pages_per_second
             if draining:
                 self._draining.add(gpu)
-                self._blocked_since[gpu] = time.monotonic()
+                self._blocked_since[gpu] = self._released_at[gpu]
             elif pages > 0 and seconds > 0 and math.isfinite(seconds):
                 observed = pages / seconds
                 rate = 0.75 * rate + 0.25 * observed if rate else observed

@@ -63,3 +63,18 @@ def test_changed_vllm_base_requires_a_new_inventory(inventory_repo):
 def test_unpinned_runtime_dependencies_cannot_escape_the_drift_check():
     with pytest.raises(ValueError, match="exact"):
         direct_pins(["fastapi>=0.115.6"])
+
+
+def test_cpu_inventory_excludes_gpu_packages(inventory_repo):
+    import hashlib
+
+    path = inventory_repo / "requirements/locks/cpu-py311-linux.txt"
+    pins = direct_pins(path.read_text().splitlines())
+    assert "paddlepaddle" in pins
+    metadata = inventory_repo / "requirements/inventory.json"
+    manifest = json.loads(metadata.read_text())
+    path.write_bytes(path.read_bytes() + b"nvidia-cudnn-cu12==9.1\n")
+    assert any("hash mismatch" in e for e in inventory_errors(inventory_repo))
+    manifest["cpu"]["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    metadata.write_text(json.dumps(manifest))
+    assert any("GPU package" in e for e in inventory_errors(inventory_repo))

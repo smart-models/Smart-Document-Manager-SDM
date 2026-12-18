@@ -1,4 +1,4 @@
-import { metricTiles } from "/assets/models.js?v=11";
+import { metricTiles, partialOcr } from "/assets/models.js?v=11";
 import { planRagAggregation, ragGroupPreview, ragAggregationPreview, groupTokenCount, entryText, tokenRangeStatus } from "/assets/rag-preflight.js";
 import { ragStructurePresence, ragStructureBoundaries, ragTextSeparator, hasPage, pageOf } from "/assets/rag-structure.js";
 import { gestureFor, applySplit, glueGroups, undoGesture, resetGestures, countsOf, capState, sameChunk, memberCounts, noteCode, noteText } from "/assets/rag-repair.js";
@@ -18,6 +18,7 @@ export function mountRagSelection(root, api, executionRoot, { onSaved } = {}) {
     <button type="button" id="rag-execute" class="btn btn-primary" disabled>Execute and save JSON RAG</button>`;
   root.innerHTML = `
     <div id="rag-selected" hidden>
+      <p id="rag-partial" class="storage-status alert" role="status" hidden>Partial OCR. Do not index this file or its refinements as a complete document.</p>
       <div id="rag-source-badges" class="rag-source-badges" role="group" aria-label="Selected JSON RAG information"></div>
       <details class="reference rag-selected-json-preview" id="rag-selected-json-details" hidden>
         <summary id="rag-selected-json-summary">JSON preview</summary>
@@ -567,7 +568,7 @@ export function mountRagSelection(root, api, executionRoot, { onSaved } = {}) {
   });
 
   const panel = {
-    select(value, file, parent) {
+    select(value, file, parent, partial) {
       if (!value || !Array.isArray(value.chunks)
         // Same id rule as materialize(): a safe non-negative integer (1.0 counts).
         || !value.chunks.every(chunk => chunk && Number.isSafeInteger(chunk.id) && chunk.id >= 0
@@ -578,6 +579,7 @@ export function mountRagSelection(root, api, executionRoot, { onSaved } = {}) {
       resetPlan();
       resetExecutionJson();
       const metadata = value.metadata ?? {};
+      root.querySelector("#rag-partial").hidden = !(partial || partialOcr(metadata));
       const average = typeof metadata.avg_tokens === "number" && Number.isFinite(metadata.avg_tokens)
         ? Number(metadata.avg_tokens.toFixed(2)) : null;
       const presence = ragStructurePresence(value.chunks, metadata);

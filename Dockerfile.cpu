@@ -1,0 +1,140 @@
+# syntax=docker/dockerfile:1.7
+FROM python:3.11-slim-bookworm@sha256:a36c24f9cbdf4fd0f52d67f0823eeac19c2028c637cecc392d97f980d4fec56b AS base
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp/user
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgomp1 curl ca-certificates && rm -rf /var/lib/apt/lists/*
+
+FROM base AS llama-build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential cmake && rm -rf /var/lib/apt/lists/*
+ADD --checksum=sha256:4dbb399c78926173db017bf6305c2293193d6701def327ecb886790ec8016862 https://codeload.github.com/ggml-org/llama.cpp/tar.gz/1579b02545274244eb159d204218d8dfab37baf0 /tmp/llama.tar.gz
+RUN tar xzf /tmp/llama.tar.gz --strip-components=1 && \
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=OFF \
+    -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_TESTS=OFF \
+    -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_SERVER=ON && \
+    cmake --build build --target llama-server -j 6
+
+FROM base AS python-deps
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgl1 libglib2.0-0 && rm -rf /var/lib/apt/lists/*
+COPY requirements/api-cpu.txt /tmp/api-cpu.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    echo "paddlepaddle==3.2.1 --hash=sha256:9e2fbe290f65d960513d175e6d0cb43b4c0cbb5c9a939653f09dfe9c4ade2135" > /tmp/wheel.txt && \
+    pip install --no-deps --require-hashes -r /tmp/wheel.txt && \
+    pip install -r /tmp/api-cpu.txt && \
+    pip check && ! pip list --format=freeze | grep -Ei '^(paddlepaddle-gpu|cuda-|nvidia-)'
+
+FROM base AS assets
+COPY cpu/ cpu/
+FROM assets AS gguf
+RUN python -m cpu.assets fetch --target server
+FROM assets AS paddle
+RUN python -m cpu.assets fetch --target trial
+
+FROM base AS cpu-control
+COPY --from=llama-build /app/build/bin/llama-server /usr/local/bin/
+COPY --from=gguf /models /models
+COPY cpu/ cpu/
+USER 1000:1000
+ENV OCR_CPU_VL_THREADS=4
+CMD ["sh", "-ec", "python -m cpu.assets verify --target server && exec llama-server --host 0.0.0.0 --port 8080 --model /models/gguf/PaddleOCR-VL-1.8-GGUF.gguf --mmproj /models/gguf/PaddleOCR-VL-1.8-GGUF-mmproj.gguf --alias PaddleOCR-VL-0.9B --ctx-size 16384 --parallel 1 --n-gpu-layers 0 --no-mmproj-offload --threads \"$OCR_CPU_VL_THREADS\""]
+
+# Opt-in CPU experiments only. Keep the original server as the control.
+FROM llama-build AS vision-build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libopenblas-pthread-dev=0.3.21+ds-4 pkg-config patch && rm -rf /var/lib/apt/lists/*
+RUN cmake -S . -B build -DGGML_BLAS=ON -DGGML_BLAS_VENDOR=OpenBLAS && \
+    cmake --build build --target llama-server -j 6
+COPY cpu-vision/vision.patch cpu-vision/vision72.inc cpu-vision/profile.inc /tmp/vision/
+ARG CPU_VISION_TRIAL=fast
+RUN set -eu; \
+    echo 'eeddd730d02395caf974fbfe5a2b871f2c7ff5f8d8575deb0f56c570da1595a8  tools/mtmd/mtmd-subcontext.cpp' | sha256sum -c -; \
+    echo '7df8c8fe58afd7344a20c83a77e911afb9b81ffd1bcb028ba2f68d0867c30d03  ggml/src/ggml-cpu/ops.cpp' | sha256sum -c -; \
+    sed -i 's/\r$//' /tmp/vision/*; \
+    patch --batch --fuzz=0 -p1 < /tmp/vision/vision.patch; \
+    cp /tmp/vision/vision72.inc ggml/src/ggml-cpu/; \
+    cp /tmp/vision/profile.inc tools/mtmd/; \
+    case "$CPU_VISION_TRIAL" in \
+      fast) ;; \
+      checked|reference) \
+        sed -i '1i#define SDM_PROFILE_VISION' tools/mtmd/mtmd-subcontext.cpp; \
+        if [ "$CPU_VISION_TRIAL" = checked ]; then flag=SDM_CHECK_VISION; else flag=SDM_REFERENCE_VISION; fi; \
+        sed -i "1i#define $flag" ggml/src/ggml-cpu/ops.cpp ;; \
+      *) echo "Invalid CPU_VISION_TRIAL" >&2; exit 1 ;; \
+    esac; \
+    cmake --build build --target llama-server -j 6
+
+FROM cpu-control AS cpu-vision-server
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libopenblas0-pthread=0.3.21+ds-4 && rm -rf /var/lib/apt/lists/*
+COPY --from=vision-build /app/build/bin/llama-server /usr/local/bin/
+COPY cpu-vision/LICENSE.llama.cpp /usr/share/doc/llama.cpp/LICENSE
+USER 1000:1000
+ENV LLAMA_ARG_FLASH_ATTN=on OMP_WAIT_POLICY=PASSIVE GOMP_SPINCOUNT=3000 \
+    OPENBLAS_THREAD_TIMEOUT=1
+RUN ldd /usr/local/bin/llama-server | grep openblas && sha256sum /usr/local/bin/llama-server
+
+FROM python-deps AS cpu-trial
+RUN --mount=type=cache,target=/root/.cache/pip pip install pytest==9.1.1 pytest-asyncio==1.4.0
+ENV PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True HF_HUB_OFFLINE=1 \
+    TRANSFORMERS_OFFLINE=1 OCR_HF_CACHE_DIR=/models/hf
+COPY --from=paddle /models /models
+COPY cpu/ cpu/
+COPY ocrserver/ ocrserver/
+COPY calibration/ calibration/
+COPY benchmark.py LICENSE NOTICE ./
+USER 1000:1000
+CMD ["python", "-m", "cpu.assets", "verify"]
+
+# Experimental integrated CPU images, kept separate from the trial/control.
+FROM gguf AS expanded-projector
+COPY cpu_server.py ./
+RUN --network=none python cpu_server.py prepare
+
+FROM base AS cpu-server
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libopenblas0-pthread=0.3.21+ds-4 && rm -rf /var/lib/apt/lists/*
+COPY --from=vision-build /app/build/bin/llama-server /usr/local/bin/
+COPY cpu-vision/LICENSE.llama.cpp /usr/share/doc/llama.cpp/LICENSE
+COPY --from=expanded-projector /models/gguf/PaddleOCR-VL-1.8-GGUF.gguf /models/gguf/
+COPY --from=expanded-projector /models/gguf/SDM-metadata-only-2560-mmproj.gguf /models/gguf/
+COPY cpu/__init__.py cpu/assets.py cpu/capacity.py cpu/models.json cpu/
+COPY cpu_server.py LICENSE NOTICE ./
+USER 1000:1000
+ENV LLAMA_ARG_FLASH_ATTN=on OMP_WAIT_POLICY=PASSIVE GOMP_SPINCOUNT=3000 \
+    OPENBLAS_THREAD_TIMEOUT=1
+ARG CPU_VISION_TRIAL=fast
+RUN --network=none test "$CPU_VISION_TRIAL" = fast \
+    && python -c "from cpu_server import verify, ROOT, server_assets; verify(ROOT, server_assets())" \
+    && ldd /usr/local/bin/llama-server | grep openblas
+HEALTHCHECK --interval=10s --timeout=5s --start-period=180s --retries=6 \
+    CMD ["curl", "-fsS", "http://127.0.0.1:8080/health"]
+CMD ["python", "cpu_server.py"]
+
+FROM assets AS api-assets
+RUN python -m cpu.assets fetch --target api
+
+FROM python-deps AS ocr-api-cpu
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libreoffice-core-nogui libreoffice-writer-nogui libreoffice-impress-nogui \
+    libreoffice-calc-nogui fonts-liberation fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1000 appuser \
+    && useradd --uid 1000 --gid appuser --create-home appuser
+ENV PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True HF_HUB_OFFLINE=1 \
+    TRANSFORMERS_OFFLINE=1 OCR_HF_CACHE_DIR=/models/hf OCR_CPU_ONLY=true \
+    OCR_AUTOTUNE=off OCR_VLLM_URL=http://ocr-cpu-vl:8080/v1
+RUN pip install --no-cache-dir --upgrade pip==26.2.1 setuptools==84.2.1 && pip check
+COPY --from=api-assets /models /models
+COPY cpu/__init__.py cpu/assets.py cpu/capacity.py cpu/models.json cpu/
+RUN --network=none python -m cpu.assets verify --target api
+COPY storage/ storage/
+COPY calibration/ calibration/
+COPY frontend/dist/ frontend/dist/
+COPY ocrserver/ ocrserver/
+COPY ocr_server.py autotune_entrypoint.py LICENSE NOTICE ./
+USER 1000:1000
+EXPOSE 8020
+CMD ["sh", "-ec", "python -m cpu.assets verify --target api && exec python3 autotune_entrypoint.py"]

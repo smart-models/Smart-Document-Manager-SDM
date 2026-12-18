@@ -461,6 +461,8 @@ async def test_each_tool_call_logs_name_outcome_and_duration_never_arguments():
 
 def test_server_instructions_name_the_quality_warnings_and_the_page_lists():
     for name in (
+        "generation_unverified",
+        "json_rag_incomplete_ocr",
         "layout_low_confidence",
         "table_suspect",
         "low_layout_confidence_pages",
@@ -481,5 +483,10 @@ def test_rag_prompt_tells_to_report_flagged_pages_before_a_vector_store_load():
     prompts.register(Recorder())
     text = registered["ocr_prepare_rag"]("document.json", "512")
 
-    for rule in ("layout_low_confidence", "table_suspect", "vector store"):
+    for rule in (
+        "layout_low_confidence",
+        "table_suspect",
+        "vector store",
+        "page_prefix",
+    ):
         assert rule in text, rule

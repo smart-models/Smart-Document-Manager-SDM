@@ -37,7 +37,8 @@ from ocrserver.chunking.api import register_chunk_routes
 from ocrserver.chunking.errors import ChunkError
 from ocrserver.chunking.runtime import ChunkRuntime
 from ocrserver.autotune.runtime import RuntimeEnvironment
-from ocrserver.config import Settings, coordinator_devices, load_settings
+from ocrserver import cpu_backend, cpu_evidence
+from ocrserver.config import Settings, coordinator_devices, cpu_mode, load_settings
 from ocrserver.element_ocr import (
     ImageTooLargeError,
     check_pixel_limit,
@@ -45,9 +46,11 @@ from ocrserver.element_ocr import (
     MultiframeImageError,
     SPOTTING_UPSCALE_THRESHOLD,
     load_image_pages,
-    parse_spotting_output,
+    max_pixels_for_task,
+    parse_spotting_for_image,
     strip_text_markers,
     preprocess_for_spotting,
+    spotting_padding,
 )
 from ocrserver.json_rag import build_json_rag, document_name
 from ocrserver.metrics import (
@@ -63,6 +66,7 @@ from ocrserver.metrics import (
     REQUESTS,
     REQUESTS_REJECTED,
     SERVER_INFO,
+    BACKEND_UP,
     VLLM_UP,
 )
 from ocrserver.office_utils import OfficeError, convert_to_pdf, office_format
@@ -307,6 +311,18 @@ def _quality_warnings(index: int, result: dict) -> list:
     found = result.get("quality") or {}
     target = {"field": "page", "index": index}
     out = []
+    for event in found.get("generations") or []:
+        truncated = event["finish_reason"] == "length"
+        out.append(
+            make_warning(
+                "generation_truncated" if truncated else "generation_unverified",
+                "Generation reached its token limit."
+                if truncated
+                else "Could not verify completion of the recognition step.",
+                target=target,
+                details=event,
+            )
+        )
     score = found.get("layout_score")
     if score is not None and score < quality.LAYOUT_SCORE_MIN:
         out.append(
@@ -600,7 +616,9 @@ def _prepare_element(
     task: str,
     capture: ArtifactCapture | None = None,
     reserve=None,
-) -> str:
+    *,
+    cpu_only=False,
+) -> tuple[str, tuple[int, int], tuple[int, int]]:
     if capture is not None:
         try:
             capture.source(data, *source_format(data))
@@ -609,14 +627,27 @@ def _prepare_element(
     with _image_errors():
         image = load_element_image(data, reserve)
     try:
+        original_size = image.size
         if task == "spotting":
-            prepared = preprocess_for_spotting(image)
+            padding = spotting_padding(original_size) if cpu_only else None
+            prepared = preprocess_for_spotting(image, padding)
+            if prepared is not image:
+                image.close()
+                image = prepared
+        if cpu_only:
+            with _image_errors():
+                prepared = cpu_backend.prepare_element(image, task)
             if prepared is not image:
                 image.close()
                 image = prepared
         with io.BytesIO() as buffer:
+            size = image.size
             image.save(buffer, format="PNG")
-            return base64.b64encode(buffer.getvalue()).decode("ascii")
+            return (
+                base64.b64encode(buffer.getvalue()).decode("ascii"),
+                size,
+                original_size,
+            )
     finally:
         image.close()
 
@@ -661,6 +692,15 @@ def _load_and_validate_profile(runtime=None) -> dict | None:
 def _autotune_state(profile: dict | None, settings: Settings | None = None) -> dict:
     # The entrypoint always exports an action; without it the server was
     # started directly (not through autotune_entrypoint), so tuning never ran.
+    if settings is not None and settings.cpu_only:
+        return {
+            "action": "disabled",
+            "effective": {
+                "vl_lanes": 1,
+                "page_parallelism": 1,
+                "layout_threads": settings.layout_threads,
+            },
+        }
     action = os.environ.get("OCR_AUTOTUNE_ACTION", "not_run")
     reason = os.environ.get("OCR_AUTOTUNE_REASON", "").strip()
     if profile is None:
@@ -851,6 +891,7 @@ def create_app(
     *,
     profile: dict | None = None,
     gpu_group=None,
+    verification_dir: Path | None = None,
     token_counter: ContentTokenCounter | None = None,
     chunk_runtime: ChunkRuntime | None = None,
     artifact_store: ArtifactStore | None = None,
@@ -863,6 +904,7 @@ def create_app(
         pipeline: Optional layout/VL backend; otherwise construct the default.
         vllm_client: Optional element inference client; otherwise use HTTP vLLM.
         profile: Optional startup profile exposed in runtime diagnostics.
+        verification_dir: Optional private directory for test traces only.
         gpu_group: Private HTTP peers for a GPU-free coordinator.
         token_counter: Optional parsed-content token counter.
         chunk_runtime: Optional CPU chunk worker runtime.
@@ -894,6 +936,24 @@ def create_app(
     vl_inflight_limit = min(settings.vl_max_inflight, settings.vl_max_num_seqs)
     vl_inflight = asyncio.Semaphore(vl_inflight_limit)
     breaker = CircuitBreaker()
+    cpu_ready = False
+    monitoring = False
+
+    def backend_change(ready: bool, *, probe: bool = False) -> None:
+        nonlocal cpu_ready
+        if settings.cpu_only:
+            # A late element response cannot override a failed alias check.
+            if probe or not ready:
+                cpu_ready = ready
+            BACKEND_UP.set(int(cpu_ready))
+        else:
+            VLLM_UP.set(int(ready))
+            BACKEND_UP.set(int(ready))
+
+    async def probe_backend():
+        async with httpx.AsyncClient(trust_env=False) as client:
+            backend_change(await _backend_ready(client, settings), probe=True)
+
     if chunk_runtime is None:
         chunk_runtime = ChunkRuntime(settings)
     if artifact_store is None:
@@ -902,12 +962,23 @@ def create_app(
         storage_browser = StorageBrowser(settings)
 
     if gpu_group is not None:
-        if settings.archive_only or pipeline is not None or vllm_client is not None:
+        if (
+            settings.archive_only
+            or settings.cpu_only
+            or pipeline is not None
+            or vllm_client is not None
+        ):
             raise ValueError("Invalid coordinator configuration")
         vllm_client = gpu_group
     else:
         if vllm_client is None:
-            vllm_client = VllmClient(settings, vl_inflight, breaker)
+            vllm_client = VllmClient(
+                settings,
+                vl_inflight,
+                breaker,
+                on_up=lambda: backend_change(True),
+                on_down=lambda: backend_change(False),
+            )
         if pipeline is None:
             pipeline = PipelineBackend(settings, settings.vllm_url, vl_inflight)
 
@@ -933,6 +1004,9 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        nonlocal monitoring
+        app.state.probe_backend = probe_backend
+        BACKEND_UP.set(0)
         SERVER_INFO.info({"version": APP_VERSION, "model": MODEL_NAME})
         if auth_tokens:
             # Labels only: no token value ever reaches a log line.
@@ -946,10 +1020,17 @@ def create_app(
             # /health reports vllm="disabled" instead of an outage.
             VLLM_UP.set(0)
             poll_task = None
+        elif settings.cpu_only:
+            VLLM_UP.set(0)
+            if isinstance(pipeline, PipelineBackend):
+                await asyncio.to_thread(pipeline._ensure_pipeline)
+            monitoring = True
+            await probe_backend()
+            poll_task = asyncio.create_task(_poll_vllm(settings, probe_backend))
         elif gpu_group is not None:
             poll_task = asyncio.create_task(gpu_group.poll())
         else:
-            poll_task = asyncio.create_task(_poll_vllm(settings, vllm_client))
+            poll_task = asyncio.create_task(_poll_vllm(settings, probe_backend))
         probe_task = asyncio.create_task(_probe_storage(artifact_store))
         try:
             yield
@@ -1035,7 +1116,7 @@ def create_app(
             result.warnings.append(
                 make_warning(
                     "storage_failed",
-                    "OCR succeeded, but its archive could not be confirmed complete.",
+                    "The archive could not be confirmed complete.",
                 )
             )
 
@@ -1135,10 +1216,12 @@ def create_app(
                         # read detail.code, so the refusal keeps their shape.
                         raise HTTPException(503, detail={"detail": ARCHIVE_ONLY_DETAIL})
                     if (
-                        gpu_group is not None
-                        and request.method == "POST"
+                        request.method == "POST"
                         and path in INFERENCE_PATHS
-                        and not gpu_group.pool.available
+                        and (
+                            (gpu_group is not None and not gpu_group.pool.available)
+                            or (monitoring and not cpu_ready)
+                        )
                     ):
                         REQUESTS_REJECTED.labels(reason="backend_unavailable").inc()
                         raise HTTPException(
@@ -1147,7 +1230,14 @@ def create_app(
             except HTTPException as exc:
                 response = JSONResponse(status_code=exc.status_code, content=exc.detail)
             else:
-                response = await call_next(request)
+                with cpu_evidence.capture(
+                    verification_dir
+                    if settings.cpu_only and path in INFERENCE_PATHS
+                    else None,
+                    request.headers.get("X-SDM-Trial", ""),
+                    path,
+                ):
+                    response = await call_next(request)
             status = str(response.status_code)
             job = response.headers.get("X-OCR-Job-Id", "-")
             if (
@@ -1194,7 +1284,7 @@ def create_app(
             allow_origins=origins,
             allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
             allow_headers=["Authorization", "Content-Type"],
-            expose_headers=list(STORAGE_HEADERS),
+            expose_headers=[*STORAGE_HEADERS, "X-OCR-Scope"],
             max_age=600,
         )
     # Downloads retain their memory admission through the outer HTTP send,
@@ -1214,6 +1304,8 @@ def create_app(
         storage = artifact_store.diagnostic()
         if settings.archive_only:
             vllm, healthy = "disabled", storage.get("status") == "ok"
+        elif settings.cpu_only:
+            vllm, healthy = "disabled", cpu_ready
         elif gpu_group is not None:
             vllm, healthy = gpu_group.pool.health["vllm"], gpu_group.pool.available
         else:
@@ -1223,6 +1315,18 @@ def create_app(
             "status": "healthy" if healthy else "degraded",
             "mode": "archive_only" if settings.archive_only else "ocr",
             "vllm": vllm,
+            "inference_backend": (
+                "none"
+                if settings.archive_only
+                else "llama.cpp"
+                if settings.cpu_only
+                else "vllm"
+            ),
+            "backend_status": (
+                ("reachable" if cpu_ready else "unreachable")
+                if settings.cpu_only
+                else vllm
+            ),
             "ocr_enabled": not settings.archive_only,
             "model": MODEL_NAME,
             "pipeline_version": PIPELINE_VERSION,
@@ -1355,7 +1459,10 @@ def create_app(
                 state = "cancelled"
             else:
                 await _archive(capture, result, response)
-                partial = any(w.code == "pages_unprocessed" for w in result.warnings)
+                partial = quality.partial_ocr(
+                    (w.code for w in result.warnings),
+                    failed_page=any(page.error for page in result.pages),
+                )
                 state = "partial" if partial else "done"
         except BaseException:
             if entry:
@@ -1485,6 +1592,9 @@ def create_app(
                 ),
                 _remaining(start, settings.request_timeout),
             )
+            cpu_evidence.batch("admitted", range(plan.pages_total))
+            if any(w.code == "pages_truncated" for w in warnings):
+                cpu_evidence.batch("truncated", [])
             if progress:
                 progress.dpi = plan.dpi  # None for images: dpi does not apply
                 progress.plan(plan.pages_total, len(plan.blocks))
@@ -1507,6 +1617,7 @@ def create_app(
                     pages_reached = 0
                     for index, block in enumerate(plan.blocks, 1):
                         if should_stop and should_stop():
+                            cpu_evidence.batch("cancelled", block)
                             reason = "page_unprocessed: request cancelled"
                             break
                         began = time.monotonic()
@@ -1517,6 +1628,7 @@ def create_app(
                             pages_reached
                             and remaining < sum(durations) / pages_reached * len(block)
                         ):
+                            cpu_evidence.batch("preventive_stop", block)
                             break
                         if progress:
                             progress.begin_block(index, len(block))
@@ -1526,9 +1638,11 @@ def create_app(
                                     lambda block=block: plan.render(block), remaining
                                 )
                         except TimeoutError:
+                            cpu_evidence.batch("render_timeout", block)
                             break
                         budget = deadline - time.monotonic()
                         if budget <= 0:
+                            cpu_evidence.batch("render_timeout", block)
                             _close_images(images)
                             break
                         if progress:
@@ -1542,6 +1656,7 @@ def create_app(
                             else {}
                         )
                         with GPU_PIPELINE_SECONDS.labels(phase="block").time():
+                            cpu_evidence.batch("sent", block)
                             call = asyncio.ensure_future(
                                 backend.parse_document(
                                     images,
@@ -1571,6 +1686,7 @@ def create_app(
                                         call.cancel()
                                 block_results = await call
                             except asyncio.CancelledError:
+                                cpu_evidence.batch("cancelled", block)
                                 if not call.done():
                                     call.cancel()
                                     await asyncio.gather(call, return_exceptions=True)
@@ -1580,7 +1696,23 @@ def create_app(
                                 break
                         expired = time.monotonic() >= deadline
                         failed = lost = 0
+                        for page in block[len(block_results) :]:
+                            cpu_evidence.batch("error", [page])
+                            results[page] = {
+                                "error": "page_unprocessed: missing backend result",
+                                "unprocessed": True,
+                            }
+                            lost += 1
                         for page, result in zip(block, block_results):
+                            if result.get("error"):
+                                cpu_evidence.batch(
+                                    "backend_timeout"
+                                    if expired or "timed out" in str(result["error"])
+                                    else "error",
+                                    [page],
+                                )
+                            else:
+                                cpu_evidence.batch("completed", [page])
                             if result.get("error") and expired:
                                 lost += 1
                                 continue
@@ -1596,7 +1728,6 @@ def create_app(
                         document_lock.release()
                     else:
                         await backend.release()
-                unprocessed = [i + 1 for i, r in enumerate(results) if r is None]
                 if progress:
                     # Pages of blocks never completed were not counted yet.
                     progress.end_block(0, 0, plan.pages_total - pages_reached)
@@ -1604,6 +1735,9 @@ def create_app(
                 results = [
                     r or {"error": reason, "elapsed": 0.0, "unprocessed": True}
                     for r in results
+                ]
+                unprocessed = [
+                    i + 1 for i, r in enumerate(results) if r.get("unprocessed")
                 ]
                 tables_spans_expanded = 0
                 usage_tokenizer: str | None = None
@@ -1712,7 +1846,18 @@ def create_app(
                 else None
             )
             rag = None
-            if json_rag:
+            if json_rag and any(
+                w.code in quality.INCOMPLETE_GENERATION for w in warnings
+            ):
+                warnings.append(
+                    make_warning(
+                        "json_rag_incomplete_ocr",
+                        "RAG export withheld because recognition was truncated "
+                        "or could not be verified. See the page warnings.",
+                        target={"field": "json_rag"},
+                    )
+                )
+            elif json_rag:
                 # processing_time_s is OCR time; the response time below is
                 # re-measured so it also covers building this export.
                 try:
@@ -1732,6 +1877,11 @@ def create_app(
                             **_flagged_pages(warnings),
                         },
                     )
+                    if quality.partial_ocr(
+                        rag["metadata"]["warnings"],
+                        failed_page=bool(rag["metadata"]["failed_pages"]),
+                    ):
+                        rag["metadata"]["partial_ocr"] = True
                 except Exception:
                     logger.exception("json_rag export failed")
                     warnings.append(
@@ -1808,7 +1958,7 @@ def create_app(
                 raise HTTPException(413, detail={"code": "file_too_large"})
 
             await admission.acquire(_remaining(start, settings.request_timeout))
-            img_b64 = await admission.prepare(
+            img_b64, input_size, original_size = await admission.prepare(
                 lambda: _prepare_element(
                     data,
                     task,
@@ -1816,17 +1966,26 @@ def create_app(
                     # Reserve copies and encoding too; spotting can quadruple pixels.
                     lambda image: admission.reserve_memory(
                         ocr_memory,
-                        image.width
-                        * image.height
-                        * 32
-                        * (
-                            4
-                            if task == "spotting"
-                            and image.width < SPOTTING_UPSCALE_THRESHOLD
-                            and image.height < SPOTTING_UPSCALE_THRESHOLD
-                            else 1
+                        32
+                        * max(
+                            max_pixels_for_task(task) if settings.cpu_only else 0,
+                            image.width
+                            * image.height
+                            * (
+                                4
+                                if task == "spotting"
+                                and (
+                                    max(image.size) < SPOTTING_UPSCALE_THRESHOLD
+                                    or settings.cpu_only
+                                    and spotting_padding(
+                                        tuple(sorted(image.size, reverse=True))
+                                    )
+                                )
+                                else 1
+                            ),
                         ),
                     ),
+                    **({"cpu_only": True} if settings.cpu_only else {}),
                 ),
                 _remaining(start, settings.request_timeout),
             )
@@ -1842,9 +2001,21 @@ def create_app(
                 )
                 raise HTTPException(exc.status_code, detail={"code": code}) from exc
 
+            cpu_evidence.record_page(
+                {"element": completion.finish_reason}, {"element"}, []
+            )
             result = strip_text_markers(completion.text)
+            padding = (
+                spotting_padding(original_size)
+                if task == "spotting" and settings.cpu_only
+                else None
+            )
             boxes, incomplete, invalid = (
-                parse_spotting_output(result) if task == "spotting" else (None, 0, 0)
+                parse_spotting_for_image(
+                    result, input_size, source=original_size if padding else None
+                )
+                if task == "spotting"
+                else (None, 0, 0)
             )
             warnings = []
             if completion.finish_reason == "length":
@@ -1859,13 +2030,22 @@ def create_app(
                         details={"finish_reason": "length"},
                     )
                 )
+            elif completion.finish_reason != "stop":
+                warnings.append(
+                    make_warning(
+                        "generation_unverified",
+                        "Could not verify completion of element recognition.",
+                        target={"field": "result"},
+                        details={"finish_reason": "unknown"},
+                    )
+                )
             if invalid:
                 warnings.append(
                     make_warning(
                         "spotting_invalid_coordinates",
                         (
-                            "Invalid geometries were discarded; recognized text"
-                            " is preserved."
+                            "Spotting coordinates are missing or invalid. "
+                            "Recognized text is preserved."
                         ),
                         details={"invalid_boxes": invalid},
                     )
@@ -1883,6 +2063,8 @@ def create_app(
                 result=result,
                 task=task,
                 boxes=boxes,
+                spotting_input_size=input_size if task == "spotting" else None,
+                spotting_padding=padding,
                 processing_time_ms=elapsed_ms,
                 warnings=warnings,
             )
@@ -2011,22 +2193,48 @@ async def _probe_storage(artifact_store, interval: float = 60.0) -> None:
         await asyncio.sleep(interval)
 
 
-async def _poll_vllm(settings: Settings, vllm_client) -> None:
+async def _backend_ready(client: httpx.AsyncClient, settings: Settings) -> bool:
+    base = settings.vllm_url.rstrip("/").removesuffix("/v1")
+    try:
+        if (await client.get(base + "/health", timeout=5)).status_code != 200:
+            return False
+        if not settings.cpu_only:
+            return True
+        response = await client.get(base + "/v1/models", timeout=5)
+        response.raise_for_status()
+        data = response.json()
+        return (
+            isinstance(data, dict)
+            and isinstance(data.get("data"), list)
+            and any(
+                isinstance(model, dict)
+                and model.get("id") == settings.vllm_served_model
+                for model in data["data"]
+            )
+        )
+    except (httpx.HTTPError, ValueError):
+        return False
+
+
+async def _poll_vllm(settings, probe) -> None:
+    if not settings.cpu_only:
+        await probe()
     while True:
-        try:
-            async with httpx.AsyncClient() as client:
-                resp = await client.get(
-                    settings.vllm_url.rstrip("/").removesuffix("/v1") + "/health",
-                    timeout=5.0,
-                )
-                VLLM_UP.set(1 if resp.status_code == 200 else 0)
-        except httpx.HTTPError:
-            VLLM_UP.set(0)
         await asyncio.sleep(10)
+        await probe()
 
 
 def _build_app():
     env = RuntimeEnvironment(os.environ)
+    if cpu_mode(env):
+        return create_app(
+            load_settings(env, None),
+            verification_dir=(
+                Path("/app/cpu-verification")
+                if os.environ.get("SDM_TEST_CPU_TRACE") == "1"
+                else None
+            ),
+        )
     devices = coordinator_devices(env)
     if devices:
         from ocrserver.gpu_client import GpuGroup

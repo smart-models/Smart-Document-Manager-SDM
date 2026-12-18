@@ -12,6 +12,11 @@ from pathlib import Path
 import httpx
 from dotenv import dotenv_values
 
+if __package__:
+    from .stack_core import live_timeout
+else:
+    from stack_core import live_timeout
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -38,7 +43,9 @@ async def main() -> None:
         "output": "markdown",
     }
     report = {"parallel_pdf_requests": 2, "health_probe_ms": []}
-    async with httpx.AsyncClient(base_url=base, headers=headers, timeout=660) as client:
+    async with httpx.AsyncClient(
+        base_url=base, headers=headers, timeout=live_timeout(configuration)
+    ) as client:
         health = await client.get("/health", timeout=5)
         require(
             health.status_code == 200 and health.json().get("status") == "healthy",

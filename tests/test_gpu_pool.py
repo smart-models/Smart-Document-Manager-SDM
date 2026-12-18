@@ -1,7 +1,10 @@
 """Scheduling and readiness without native inference."""
 
 import asyncio
+import time
+
 import pytest
+
 from ocrserver.gpu_pool import Report
 
 
@@ -56,39 +59,65 @@ async def test_fifo_and_drain():
         await pool.acquire()
 
 
-async def test_boot_with_foreign_attempt_and_uncertain_element():
-    import time
+async def test_boot_with_foreign_attempt_and_uncertain_element(monkeypatch):
     from ocrserver.gpu_pool import DocumentPool
 
+    monkeypatch.setattr(time, "monotonic", lambda: 10.0)
     pool = DocumentPool((0, 2))
-    await pool.update({0: Report(True, False), 2: Report(True, True)}, time.monotonic())
+    await pool.update(
+        {0: Report(True, False), 2: Report(True, True)}, probe_id=pool.begin_probe()
+    )
     assert pool.stats["gpu_workers_busy"] == 1
     assert not pool.available
     await pool.report(0, True, idle=True)
     assert pool.available
     gpu = await pool.acquire_element()
-    before = time.monotonic()
+    before = pool.begin_probe()
     await pool.release_element(gpu, 0.2, uncertain=True)
-    await pool.update({gpu: Report(True, True)}, before)
+    await pool.update({gpu: Report(True, True)}, probe_id=before)
     assert pool.stats["gpu_workers_busy"] == 1
     await pool.report(gpu, True, idle=True)
     assert pool.stats["gpu_workers_busy"] == 0
 
 
-async def test_busy_probe_from_before_release_cannot_quarantine_idle_worker():
-    import time
+async def test_busy_probe_from_before_release_cannot_quarantine_idle_worker(
+    monkeypatch,
+):
     from ocrserver.gpu_pool import DocumentPool
 
+    monkeypatch.setattr(time, "monotonic", lambda: 10.0)
     pool = DocumentPool((0, 2))
-    await pool.update({0: Report(True, True), 2: Report(True, True)}, time.monotonic())
+    await pool.update(
+        {0: Report(True, True), 2: Report(True, True)}, probe_id=pool.begin_probe()
+    )
     d = await pool.acquire()
     e = await pool.acquire_element()
     assert d != e
-    observed = time.monotonic()
+    observed = pool.begin_probe()
     await pool.release(d)
     await pool.release_element(e, 0.1, uncertain=False)
-    await pool.update({0: Report(True, False), 2: Report(True, False)}, observed)
+    await pool.update(
+        {0: Report(True, False), 2: Report(True, False)}, probe_id=observed
+    )
     assert pool.available and pool.stats["gpu_workers_busy"] == 0
+    await pool.report(d, True, idle=False)
+    assert pool.stats["gpu_workers_busy"] == 1
+
+
+async def test_only_a_new_idle_poll_can_end_document_drain_on_same_tick(monkeypatch):
+    from ocrserver.gpu_pool import DocumentPool
+
+    monkeypatch.setattr(time, "monotonic", lambda: 10.0)
+    pool = DocumentPool((0, 2))
+    for gpu in (0, 2):
+        await pool.report(gpu, True)
+    gpu = await pool.acquire()
+    before = pool.begin_probe()
+    await pool.release(gpu, draining=True)
+    await pool.update({gpu: Report(True, True)}, probe_id=before)
+    assert pool.stats["gpu_workers_ready"] == 1
+    await pool.update({gpu: Report(True, True)}, probe_id=pool.begin_probe())
+    assert pool.stats["gpu_workers_ready"] == 2
 
 
 @pytest.mark.parametrize("first", ["element", "document"])

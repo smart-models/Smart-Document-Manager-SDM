@@ -26,6 +26,7 @@
 *.bash text eol=lf
 *.ps1 text eol=lf
 Dockerfile text eol=lf
+Dockerfile.cpu text eol=lf
 Dockerfile.vllm text eol=lf
 Dockerfile.vllm-033 text eol=lf
 .env.example text eol=lf

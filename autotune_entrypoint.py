@@ -356,7 +356,10 @@ def prepare(env: Mapping[str, str] | None = None) -> dict:
     Return the startup action report without launching the API server.
     """
     values = RuntimeEnvironment(os.environ if env is None else env)
-    if _env_bool(values, "OCR_ARCHIVE_ONLY"):
+    if _env_bool(values, "OCR_CPU_ONLY"):
+        load_settings(values, None)
+        result = {"action": "disabled", "reason": "CPU mode"}
+    elif _env_bool(values, "OCR_ARCHIVE_ONLY"):
         # Archive-only serves stored archives: no GPU detection, no vLLM
         # probe, no model load and no calibration pass may run.
         result = {
@@ -396,13 +399,22 @@ def main() -> int:
     else:
         logger.info("Autotune result: %s", result)
 
+    settings = load_settings(os.environ, None)
+    if settings.cpu_only:
+        threads = str(settings.layout_threads)
+        os.environ.update(
+            OCR_LAYOUT_THREADS=threads,
+            OMP_NUM_THREADS=threads,
+            OPENBLAS_NUM_THREADS=threads,
+            MKL_NUM_THREADS=threads,
+        )
     command = [
         "uvicorn",
         "ocr_server:app",
         "--host",
         "0.0.0.0",
         "--port",
-        str(load_settings(os.environ, None).port),
+        str(settings.port),
         "--workers",
         "1",
         "--timeout-graceful-shutdown",

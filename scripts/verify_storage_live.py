@@ -32,6 +32,7 @@ sys.path.insert(0, str(ROOT))
 # Direct script execution needs the repository root before local imports.
 from ocrserver.archive_names import safe_filename  # noqa: E402
 from storage.bootstrap import client, ensure_user, policies, provision  # noqa: E402
+from scripts.stack_core import live_timeout  # noqa: E402
 
 
 def require(condition, message):
@@ -61,6 +62,7 @@ class Verification:
     def __init__(self, env_file):
         """Resolve live endpoints and construct separate role-specific S3 clients."""
         self.env = {**dotenv_values(env_file), **os.environ}
+        self.timeout = live_timeout(self.env)
         self.bucket = self.env.get("OCR_S3_BUCKET", "ocr-outputs")
         self.endpoint = f"http://127.0.0.1:{self.env.get('OCR_S3_PORT', '8333')}"
         self.api = f"http://127.0.0.1:{self.env.get('OCR_SERVER_PORT', '8020')}"
@@ -509,7 +511,7 @@ class Verification:
     async def ocr(self, figure):
         """Wait for readiness and verify OCR archival and browser access."""
         async with httpx.AsyncClient(
-            base_url=self.api, headers=self.headers, timeout=660
+            base_url=self.api, headers=self.headers, timeout=self.timeout
         ) as http:
             # Full autotuning can use 20 minutes before Uvicorn starts.
             for attempt in range(360):
@@ -588,10 +590,12 @@ class Verification:
         url = f"http://127.0.0.1:{self.env.get('MCP_PORT', '8021')}/mcp"
         async with (
             httpx2.AsyncClient(
-                headers={"Authorization": "Bearer " + next(iter(tokens))}, timeout=660
+                headers={"Authorization": "Bearer " + next(iter(tokens))},
+                timeout=live_timeout(self.env, mcp=True),
             ) as http,
             Client(
-                streamable_http_client(url, http_client=http), read_timeout_seconds=660
+                streamable_http_client(url, http_client=http),
+                read_timeout_seconds=live_timeout(self.env, mcp=True),
             ) as mcp,
         ):
             result = await mcp.call_tool(
@@ -668,7 +672,7 @@ class Verification:
         docker("stop", "seaweedfs")
         try:
             async with httpx.AsyncClient(
-                base_url=self.api, headers=self.headers, timeout=660
+                base_url=self.api, headers=self.headers, timeout=self.timeout
             ) as http:
                 for path in ("/ocr", "/parse", "/parse/chunks"):
                     options = (
@@ -731,7 +735,7 @@ class Verification:
         for key, blob in preserved_files.items():
             require(self.get(key) == blob, "Restart lost artifact")
         async with httpx.AsyncClient(
-            base_url=self.api, headers=self.headers, timeout=660
+            base_url=self.api, headers=self.headers, timeout=self.timeout
         ) as http:
             response, elapsed = await self.request(http, "/ocr", self.plain)
             recovery = self.check_archive(response, self.plain)

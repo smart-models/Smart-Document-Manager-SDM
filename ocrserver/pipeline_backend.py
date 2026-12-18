@@ -7,6 +7,7 @@ import io
 import logging
 import math
 import threading
+from contextvars import copy_context
 import time
 from collections.abc import Callable
 from typing import Any
@@ -16,6 +17,8 @@ from PIL import Image
 
 from ocrserver import layout_filter, quality
 from ocrserver.config import Settings
+from ocrserver.cpu_backend import CpuPage, UnchangedGrid, cpu_stream, document_options
+from ocrserver.cpu_evidence import batch_context, native_event, native_log
 from ocrserver.element_ocr import check_pixel_limit, strip_text_markers, upright_rgb
 from ocrserver.metrics import GPU_PIPELINE_SECONDS
 from ocrserver.page_geometry import region_crop
@@ -271,15 +274,18 @@ class PipelineBackend:
             raise RuntimeError("pipeline is closing")
         loop = asyncio.get_running_loop()
         completed = loop.create_future()
+        log = native_log()
 
         def finish(outcome: tuple[bool, Any]) -> None:
             if self._vl_inflight is not None:
                 self._vl_inflight.release()
+            native_event(log, "idle")
             if not completed.done():
                 completed.set_result(outcome)
 
         def run() -> None:
             try:
+                native_event(log, "admitted")
                 outcome = (True, work())
             except BaseException as exc:  # noqa: BLE001 - forward native worker failures
                 outcome = (False, exc)
@@ -304,7 +310,9 @@ class PipelineBackend:
         self._workers.add(task)
         task.add_done_callback(consume)
         try:
-            threading.Thread(target=run, daemon=True, name="ocr-pipeline").start()
+            threading.Thread(
+                target=copy_context().run, args=(run,), daemon=True, name="ocr-pipeline"
+            ).start()
         except BaseException as exc:
             finish((False, exc))
             raise
@@ -339,8 +347,14 @@ class PipelineBackend:
         # PaddleOCR forwards this common option to the local PaddleX CPU
         # engine. Keep it per pipeline so tuning candidates remain independent;
         # omitting it preserves PaddleOCR's own default (currently 10).
-        options = {}
-        if self._layout_threads is not None:
+        options = (
+            document_options(self._settings)
+            if self._settings.cpu_only
+            else dict(
+                vl_rec_backend="vllm-server", vl_rec_max_concurrency=self._vl_lanes
+            )
+        )
+        if self._layout_threads is not None and not self._settings.cpu_only:
             options["cpu_threads"] = self._layout_threads
         self._pipeline = PaddleOCRVL(
             pipeline_version=PIPELINE_VERSION,
@@ -356,15 +370,11 @@ class PipelineBackend:
             use_seal_recognition=False,
             use_doc_unwarping=False,
             use_doc_orientation_classify=False,
-            vl_rec_backend="vllm-server",
             vl_rec_server_url=self._vllm_url,
             # Must match vLLM's --served-model-name; otherwise paddleocr sends
             # the local model name ("PaddleOCR-VL-1.8-0.9B") and vLLM 404s, which
             # crashes the native vlm worker under concurrency.
             vl_rec_api_model_name=self._settings.vllm_served_model,
-            # Bound concurrent VL requests to vLLM. Default (200) floods an
-            # OCR-sized vLLM (max_num_seqs 16) and triggers KV preemption.
-            vl_rec_max_concurrency=self._vl_lanes,
             **options,
         )
         return self._pipeline
@@ -446,6 +456,7 @@ class PipelineBackend:
         wanted: Callable[[], bool],
         save_recovery: Callable[[dict], None],
         encode_images: bool = True,
+        cpu: CpuPage | None = None,
     ) -> dict:
         """Recover suspect blocks, checking ambiguous numbered forms in isolation.
 
@@ -471,13 +482,16 @@ class PipelineBackend:
                 **page["quality"],
                 "suspects": [dict(s) for s in suspects],
             }
-            return result
+            return cpu.snapshot(result) if cpu else result
 
         kept = False
         for suspect in suspects:
             if not wanted():
                 break
-            position = positions[suspect["block_id"]]
+            block_id = suspect["block_id"]
+            position = positions[block_id]
+            if cpu:
+                check_key = f"reread:{cpu.index}:{block_id}"
             block = page["blocks"][position]
             # One block's failure, its crop included, keeps its first reading
             # and leaves the page's other suspects to be read again.
@@ -492,7 +506,22 @@ class PipelineBackend:
                     if suspect["reason"] == "footnote_overlap"
                     else quality.reread_options(crop.shape[1], crop.shape[0])
                 )
-                second = _read_crop(pipeline, crop, block.type, options)
+                second = (
+                    cpu.read(
+                        pipeline,
+                        _read_crop,
+                        crop,
+                        block.type,
+                        "reread",
+                        block_id,
+                        suspect["reason"],
+                    )
+                    if cpu
+                    else _read_crop(pipeline, crop, block.type, options)
+                )
+            except UnchangedGrid:
+                suspect["skip_reason"] = "unchanged_grid"
+                continue
             except Exception as exc:  # noqa: BLE001 - the first reading stays
                 logger.warning(
                     "second reading of a block failed: %s", type(exc).__name__
@@ -502,10 +531,14 @@ class PipelineBackend:
                 suspect["reason"], block.content, second, block.type, block.bbox, dpi
             ):
                 suspect["reread"] = "rejected"
+                if cpu:
+                    cpu.checks[check_key]["decision"] = "rejected"
                 continue
             target = res["parsing_res_list"][position]
             target.content = second
             suspect["reread"] = "kept"
+            if cpu:
+                cpu.checks[check_key]["decision"] = "kept"
             kept = True
             if (
                 block.type == "table"
@@ -514,12 +547,26 @@ class PipelineBackend:
             ):
                 # The timer can release the page during the optional check.
                 # Preserve the successful reread even if that check stalls.
+                if cpu:
+                    form_key = cpu.require("form_check", block_id, "form_check")
                 save_recovery(recovered_page())
                 if not wanted():
                     break
                 try:
                     options = {"max_pixels": quality.READ_MAX_PIXELS}
-                    check = _read_crop(pipeline, crop, block.type, options)
+                    if cpu:
+                        check = cpu.read(
+                            pipeline,
+                            _read_crop,
+                            crop,
+                            block.type,
+                            "form_check",
+                            block_id,
+                            "form_check",
+                        )
+                        cpu.checks[form_key]["decision"] = "rejected"
+                    else:
+                        check = _read_crop(pipeline, crop, block.type, options)
                     if not quality.restores_form_fields(second, check):
                         continue
                     if quality.keeps_reread(
@@ -531,14 +578,18 @@ class PipelineBackend:
                         dpi,
                     ):
                         target.content = check
+                        if cpu:
+                            cpu.checks[form_key]["decision"] = "kept"
                 except Exception as exc:  # noqa: BLE001 - keep the accepted reread
                     logger.warning("form verification failed: %s", type(exc).__name__)
+            if cpu:
+                save_recovery(recovered_page())
         # PaddleX rebuilds JSON and Markdown from its blocks on every access.
         if kept:
             return recovered_page()
         result = dict(page)
         result["quality"] = {**page["quality"], "suspects": suspects}
-        return result
+        return cpu.snapshot(result) if cpu else result
 
     async def parse_document(
         self,
@@ -593,6 +644,7 @@ class PipelineBackend:
         queue: asyncio.Queue = asyncio.Queue()
         abandoned = threading.Event()
         allowed = min(total_budget, page_timeout * len(images))
+        trial = batch_context()
         deadline = time.monotonic() + allowed
 
         def deliver(kind: str, payload: Any) -> None:
@@ -630,6 +682,7 @@ class PipelineBackend:
 
         def _worker() -> None:
             timer: threading.Timer | None = None
+            cpu_pages: list[CpuPage] = []
             try:
                 with self._predict_lock:
                     if abandoned.is_set():
@@ -644,12 +697,13 @@ class PipelineBackend:
                     iterate = (
                         getattr(pipeline, "predict_iter", None) or pipeline.predict
                     )
-                    stream = iterate(
-                        arrays,
-                        temperature=0.0,
-                        use_layout_deform=rectify_for(
-                            self._settings.layout_rectify, dpi
-                        ),
+                    deform = rectify_for(self._settings.layout_rectify, dpi)
+                    stream = (
+                        cpu_stream(
+                            pipeline, arrays, deform, abandoned, cpu_pages, trial
+                        )
+                        if self._settings.cpu_only
+                        else iterate(arrays, temperature=0.0, use_layout_deform=deform)
                     )
                     # Pages are kept back only while more than REREAD_SECONDS of
                     # the budget are left. The timer ends that on its own, with
@@ -674,6 +728,8 @@ class PipelineBackend:
                             suspects = page["quality"]["suspects"]
                             for suspect in suspects:
                                 suspect["reread"] = "skipped" if reread else "off"
+                            if self._settings.cpu_only:
+                                cpu_pages[index].bind(page, reread)
                             with guard:
                                 if holding.is_set() and (held or suspects):
                                     # The PaddleX result, which holds the page
@@ -712,6 +768,7 @@ class PipelineBackend:
                                         ),
                                         save_recovery,
                                         encode_images=encode_images,
+                                        cpu=cpu_pages[index] if cpu_pages else None,
                                     )
                             except Exception as exc:  # noqa: BLE001 - first reading stays
                                 logger.warning(
@@ -729,6 +786,8 @@ class PipelineBackend:
             finally:
                 if timer is not None:
                     timer.cancel()
+                for cpu in cpu_pages:
+                    cpu.record_missing()
                 if close_images:
                     for image in images:
                         if isinstance(image, Image.Image):
@@ -770,6 +829,10 @@ class PipelineBackend:
                         elif kind == "done":
                             failure = "pipeline ended before all pages were returned"
                     if failure is None:
+                        if evidence := payload.pop("_cpu_evidence", None):
+                            from ocrserver.cpu_evidence import record_page
+
+                            record_page(*evidence)
                         payload["elapsed"] = time.monotonic() - page_start
                         pages.append(payload)
                         if on_page is not None:
@@ -801,6 +864,11 @@ class PipelineBackend:
 
         Returns {"markdown": str, "blocks": list[Block]}.
         """
+        if self._settings.cpu_only:
+            (page,) = await self.parse_document(
+                [image], lanes, page_timeout, page_timeout, close_images=close_image
+            )
+            return page
         abandoned = threading.Event()
         deadline = time.monotonic() + page_timeout
 

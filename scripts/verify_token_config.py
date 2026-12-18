@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
+import math
 import os
 from pathlib import Path
 import re
@@ -120,6 +122,95 @@ def validate_gpu_secret(values: Mapping[str, str]) -> list[str]:
     return []
 
 
+def validate_cpu_deadlines(values: Mapping[str, str], *, resolved=False) -> list[str]:
+    """Check CPU overlay inputs or their effective API and MCP environment keys."""
+
+    def seconds(key, default):
+        name = key.replace("_CPU_", "_") if resolved else key
+        raw = values.get(name) if resolved else values.get(name) or default
+        try:
+            value = float(raw)
+            if math.isfinite(value) and value > 0:
+                return value
+        except (TypeError, ValueError):
+            pass
+        raise ConfigurationError(f"{name} must be positive and finite.")
+
+    try:
+        page = seconds("OCR_CPU_PAGE_TIMEOUT", 300)
+        request = seconds("OCR_CPU_REQUEST_TIMEOUT", 1800)
+        http = seconds("MCP_CPU_HTTP_TIMEOUT", 1860)
+        chunk = seconds("OCR_CHUNK_TIMEOUT_SECONDS", 120)
+        combined = seconds("MCP_CPU_CHUNK_HTTP_TIMEOUT", 1980)
+    except ConfigurationError as error:
+        return [str(error)]
+    errors = []
+    if page > request:
+        errors.append("OCR_CPU_PAGE_TIMEOUT must not exceed OCR_CPU_REQUEST_TIMEOUT.")
+    if http <= request:
+        errors.append("MCP_CPU_HTTP_TIMEOUT must exceed OCR_CPU_REQUEST_TIMEOUT.")
+    if combined < request + chunk + 30:
+        errors.append(
+            "MCP_CPU_CHUNK_HTTP_TIMEOUT must cover OCR_CPU_REQUEST_TIMEOUT "
+            "plus OCR_CHUNK_TIMEOUT_SECONDS and 30 seconds."
+        )
+    return errors
+
+
+def validate_cpu_settings(
+    values: Mapping[str, str], *, resolved: bool = False
+) -> list[str]:
+    """Reject explicit conflicts before Compose replaces shared GPU defaults."""
+    errors = []
+    for key in (
+        "OCR_GPU_DEVICE",
+        "OCR_GPU_DEVICES",
+        "SDM_GPU_INDEX",
+        "SDM_GPU_UUID",
+        "SDM_GPU_UUIDS",
+        "SDM_RUNTIME_ID",
+        "OCR_AUTOTUNE_PROFILE",
+        "OCR_VLLM_HARDWARE_FILE",
+        "FLAGS_gpu_memory_limit_mb",
+    ):
+        if values.get(key) or (resolved and key in values):
+            errors.append(f"{key} is incompatible with OCR_CPU_ONLY.")
+    for key, allowed in {
+        "OCR_VLLM_SERVED_MODEL_NAME": {"PaddleOCR-VL-0.9B"},
+        "OCR_VLLM_SERVED_MODEL": {"PaddleOCR-VL-0.9B"},
+        "OCR_VLLM_MODEL_REVISION": {"104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5"},
+        "OCR_VLLM_URL": {"http://ocr-cpu-vl:8080/v1"},
+        "OCR_HF_CACHE_DIR": {"/models/hf", "/app/model_cache/hf"},
+        "OCR_VL_LANES": {"1"},
+        "OCR_VLLM_MAX_NUM_SEQS": {"1"},
+        "OCR_PAGE_PARALLELISM": {"1"},
+        "OCR_AUTOTUNE": {"quick", "off"},
+    }.items():
+        if values.get(key) and values[key] not in allowed:
+            errors.append(f"{key} is incompatible with OCR_CPU_ONLY.")
+    for key, required in (
+        ("OCR_ARCHIVE_ONLY", False),
+        ("OCR_AUTOTUNE_FORCE", False),
+        ("OCR_TABLE_REREAD", True),
+    ):
+        try:
+            if boolean(values.get(key, ""), required, key) != required:
+                errors.append(f"{key} is incompatible with OCR_CPU_ONLY.")
+        except ConfigurationError as error:
+            errors.append(str(error))
+    for key in ("OCR_CPU_VL_THREADS", "OCR_VL_MAX_INFLIGHT", "OCR_LAYOUT_THREADS"):
+        raw = values.get(key)
+        if raw and (not re.fullmatch(r"[1-9][0-9]{0,9}", raw) or int(raw) > 2**31 - 1):
+            errors.append(f"{key} must be a positive integer.")
+    try:
+        quota = float(values.get("OCR_CPU_VL_CPUS") or "8")
+        if not math.isfinite(quota) or quota <= 0:
+            raise ValueError
+    except ValueError:
+        errors.append("OCR_CPU_VL_CPUS must be positive and finite.")
+    return errors
+
+
 def validate_config(values: Mapping[str, str]) -> list[str]:
     """Return variable names and failure reasons; never include secret values."""
     errors = []
@@ -198,13 +289,22 @@ def validate_config(values: Mapping[str, str]) -> list[str]:
             + ", ".join(missing)
             + ". Run python scripts/configure_storage.py --env-file <your-env-file>."
         )
-    errors.extend(validate_gpu_secret(values))
+    if enabled("OCR_CPU_ONLY"):
+        errors.extend(validate_cpu_settings(values))
+        errors.extend(validate_cpu_deadlines(values))
+    else:
+        errors.extend(validate_gpu_secret(values))
     return errors
 
 
 def main() -> int:
     """Validate token and storage settings from stdin and return a CLI exit code."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cpu-only", action="store_true")
+    args = parser.parse_args()
     values, _ = parse_input(sys.stdin.read())
+    if args.cpu_only:
+        values["OCR_CPU_ONLY"] = "true"
     errors = validate_config(values)
     for error in errors:
         print(f"[ERROR] {error}", file=sys.stderr)

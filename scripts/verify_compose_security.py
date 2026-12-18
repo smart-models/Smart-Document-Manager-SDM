@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+from itertools import product
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -20,6 +22,7 @@ if __package__:
         render_overlay,
     )
     from .stack_core import parse_gpu_devices
+    from .verify_token_config import validate_cpu_deadlines, validate_cpu_settings
 else:
     from gpu_topology import (
         COORDINATOR,
@@ -29,9 +32,12 @@ else:
         render_overlay,
     )
     from stack_core import parse_gpu_devices
+    from verify_token_config import validate_cpu_deadlines, validate_cpu_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 ARCHIVE_ONLY_OVERLAY = "compose.archive-only.yml"
+CPU_OVERLAY = "compose.cpu.yml"
+CPU_SERVICE = "ocr-cpu-vl"
 MODEL_SERVICE = "vllm-paddleocr"
 BASE_SERVICES = {"ocr-api", "ocr-mcp", MODEL_SERVICE}
 STORAGE_SERVICES = {"seaweedfs", "storage-gateway", "storage-init"}
@@ -240,12 +246,160 @@ def _validate_group(config, devices, root):
     return errors
 
 
+def _validate_cpu(config: Mapping[str, Any], root: Path) -> list[str]:
+    """Keep the CPU model private, credential-free and isolated from GPU state."""
+    errors = []
+    services = config["services"]
+    networks = config["networks"]
+    private = networks["ocr-private"]
+    if private.get("external") or private["driver"] != "bridge":
+        errors.append("CPU inference requires a private bridge network.")
+    api, model = services["ocr-api"], services[CPU_SERVICE]
+    expected_networks = {
+        "ocr-api": {"ocr-private"},
+        "ocr-mcp": {"ocr-private"},
+        CPU_SERVICE: {"ocr-private"},
+        "storage-init": {"ocr-storage-internal"},
+        "seaweedfs": {"ocr-storage-internal"},
+        "storage-gateway": {"ocr-private", "ocr-storage-internal"},
+    }
+    for name, service in services.items():
+        if service.get("use_api_socket"):
+            errors.append(f"CPU service {name} must not request the Docker API socket.")
+        if (
+            service.get("network_mode")
+            or set(service["networks"]) != expected_networks[name]
+        ):
+            errors.append(f"CPU service {name} has unexpected network attachments.")
+        if name in {"seaweedfs", "storage-gateway"}:
+            if "build" in service:
+                errors.append(f"CPU service {name} must use its prebuilt image.")
+        elif Path(service["build"]["context"]) != root:
+            errors.append(f"CPU service {name} must build from the Compose root.")
+        if (
+            _device_reservations(service)
+            or any(
+                service.get(key)
+                for key in ("gpus", "devices", "runtime", "device_cgroup_rules")
+            )
+            or any(
+                key.startswith(("NVIDIA_", "CUDA_"))
+                for key in service.get("environment", {})
+            )
+        ):
+            errors.append(f"CPU service {name} has a device or runtime override.")
+    allowed_tmpfs = {
+        "ocr-api": {"/tmp", "/home/appuser/.cache"},
+        "storage-init": {"/tmp"},
+        CPU_SERVICE: set(),
+    }
+    for name, image, target in (
+        ("ocr-api", "ocr-api:cpu", "ocr-api-cpu"),
+        ("storage-init", "ocr-api:cpu", "ocr-api-cpu"),
+        (CPU_SERVICE, "ocr-cpu-vl:latest", "cpu-server"),
+    ):
+        if name not in services:
+            continue
+        service = services[name]
+        build = service["build"]
+        expected_command = (
+            ["python3", "-m", "storage.bootstrap"] if name == "storage-init" else None
+        )
+        if (
+            service["image"] != image
+            or build["dockerfile"] != "Dockerfile.cpu"
+            or build["target"] != target
+            or build.get("args")
+            or service.get("command") != expected_command
+            or service.get("entrypoint") is not None
+            or service.get("user") != "1000:1000"
+            or any(
+                service.get(key)
+                for key in (
+                    "volumes",
+                    "volumes_from",
+                    "secrets",
+                    "configs",
+                )
+            )
+            or any(
+                m.split(":")[0] not in allowed_tmpfs[name]
+                for m in service.get("tmpfs", [])
+            )
+        ):
+            errors.append(
+                f"CPU service {name} has unexpected image, command or mounts."
+            )
+    env = api["environment"]
+    errors.extend(validate_cpu_settings(env, resolved=True))
+    mcp = services["ocr-mcp"]["environment"]
+    errors.extend(
+        validate_cpu_deadlines(
+            {
+                **env,
+                "MCP_HTTP_TIMEOUT": mcp.get("MCP_HTTP_TIMEOUT"),
+                "MCP_CHUNK_HTTP_TIMEOUT": mcp.get("MCP_CHUNK_HTTP_TIMEOUT"),
+            },
+            resolved=True,
+        )
+    )
+    expected = {
+        "OCR_CPU_ONLY": "true",
+        "OCR_ARCHIVE_ONLY": "false",
+        "OCR_AUTOTUNE": "off",
+        "OCR_VLLM_SERVED_MODEL": "PaddleOCR-VL-0.9B",
+        "OCR_VLLM_URL": "http://ocr-cpu-vl:8080/v1",
+        "OCR_HF_CACHE_DIR": "/models/hf",
+        "OCR_VL_LANES": "1",
+        "OCR_VL_MAX_INFLIGHT": "1",
+        "OCR_VLLM_MAX_NUM_SEQS": "1",
+        "OCR_PAGE_PARALLELISM": "1",
+        "OCR_TABLE_REREAD": "true",
+    }
+    if (
+        any(env.get(k) != v for k, v in expected.items())
+        or set(api["depends_on"]) != {CPU_SERVICE}
+        or api["depends_on"][CPU_SERVICE]["condition"] != "service_healthy"
+        or not api["depends_on"][CPU_SERVICE].get("required", True)
+    ):
+        errors.append("Unexpected CPU model route, dependency or API settings.")
+    model_env = model["environment"]
+    quota = float(model["cpus"])
+    if (
+        set(model_env) != {"OCR_CPU_VL_THREADS"}
+        or not isinstance(model_env["OCR_CPU_VL_THREADS"], str)
+        or validate_cpu_settings(model_env)
+        or model.get("depends_on")
+        or model.get("container_name") != CPU_SERVICE
+        or model.get("env_file")
+        or model["healthcheck"].get("disable")
+        or model["healthcheck"]["test"]
+        != ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+        or not math.isfinite(quota)
+        or quota <= 0
+        or int(model["mem_limit"]) <= 0
+        or int(model["pids_limit"]) <= 0
+    ):
+        errors.append(
+            "CPU model service has unexpected settings, network or environment."
+        )
+    if "storage-init" in services and (
+        services["storage-init"]["build"] != api["build"]
+        or not networks["ocr-storage-internal"].get("internal")
+        or networks["ocr-storage-internal"].get("external")
+        or networks["ocr-storage-internal"]["name"] == private["name"]
+    ):
+        errors.append("CPU storage bootstrap has unexpected build or network.")
+    return errors
+
+
 def validate_config(
     config: Mapping[str, Any],
     *,
     archive_only: bool = False,
     devices: tuple[int, ...] = (),
     root: Path = ROOT,
+    cpu_only: bool = False,
 ) -> list[str]:
     """Enforce the repository boundary, with one explicit upstream vLLM exception.
 
@@ -255,6 +409,8 @@ def validate_config(
     any service.
     """
     services = config.get("services")
+    if cpu_only and (devices or archive_only):
+        return ["CPU Compose cannot include GPU pairs or archive-only mode."]
     if devices and archive_only:
         return ["Archive-only Compose cannot contain GPU pairs."]
     models = {f"vllm-paddleocr-g{i}" for i in devices}
@@ -263,10 +419,18 @@ def validate_config(
         BASE_SERVICES - {MODEL_SERVICE} if archive_only or devices else BASE_SERVICES
     )
     required = required | models | workers
+    if cpu_only:
+        required = required - {MODEL_SERVICE} | {CPU_SERVICE}
     if not isinstance(services, dict) or not required <= services.keys():
         return [
             "Resolved Compose must contain OCR API and MCP services"
-            + (" (archive-only)." if archive_only else " and vLLM.")
+            + (
+                " and CPU model."
+                if cpu_only
+                else " (archive-only)."
+                if archive_only
+                else " and vLLM."
+            )
         ]
     errors = []
     if set(services) - required - STORAGE_SERVICES:
@@ -274,6 +438,11 @@ def validate_config(
             "Unexpected Compose services; update the security inventory "
             "before deployment."
         )
+    if cpu_only:
+        try:
+            errors.extend(_validate_cpu(config, root))
+        except (KeyError, AttributeError, ValueError, TypeError, OverflowError):
+            errors.append("Malformed or incomplete CPU topology.")
     if devices:
         try:
             parse_gpu_devices(",".join(map(str, devices)))
@@ -360,6 +529,7 @@ def main() -> int:
     parser.add_argument("--env-file", type=Path, required=True)
     parser.add_argument("--compose-file", type=Path, default=ROOT / "compose.yml")
     parser.add_argument("--overlay", type=Path)
+    parser.add_argument("--cpu-only", action="store_true")
     parser.add_argument("--project-name")
     args = parser.parse_args()
     selection = os.environ.get("OCR_GPU_DEVICES", "")
@@ -368,25 +538,28 @@ def main() -> int:
     except ValueError:
         print("[ERROR] Invalid or missing OCR_GPU_DEVICES.", file=sys.stderr)
         return 1
+    if args.cpu_only and devices:
+        print("[ERROR] CPU mode cannot include GPU pairs.", file=sys.stderr)
+        return 1
     errors = []
-    # Every supported shape must preserve the boundary, even when the operator
-    # is currently starting only the base application: both profile states of
-    # the standard stack and both of the archive-only overlay.
-    shapes = [
-        (archive, (), storage) for archive in (False, True) for storage in (False, True)
-    ]
+    # Always check the two standard modes, plus any selected topology.
+    modes = ["gpu", "archive_only"]
     if devices:
-        shapes += [(False, devices, storage) for storage in (False, True)]
-    for archive_only, group, storage in shapes:
+        modes.append("gpu_group")
+    if args.cpu_only:
+        modes.append("cpu")
+    for mode, storage in product(modes, (False, True)):
         command = ["docker", "compose", "--file", str(args.compose_file)]
         stdin = None
-        if archive_only:
+        if mode == "archive_only":
             overlay = args.compose_file.with_name(ARCHIVE_ONLY_OVERLAY)
             command += ["--file", str(overlay)]
-        elif group:
+        elif mode == "cpu":
+            command += ["--file", str(args.compose_file.with_name(CPU_OVERLAY))]
+        elif mode == "gpu_group":
             command += ["--file", str(args.overlay or "-")]
             if not args.overlay:
-                stdin = render_overlay(group)
+                stdin = render_overlay(devices)
         command += ["--env-file", str(args.env_file)]
         if args.project_name:
             command += ["--project-name", args.project_name]
@@ -413,8 +586,9 @@ def main() -> int:
             errors.extend(
                 validate_config(
                     config,
-                    archive_only=archive_only,
-                    devices=group,
+                    archive_only=mode == "archive_only",
+                    cpu_only=mode == "cpu",
+                    devices=devices if mode == "gpu_group" else (),
                     root=args.compose_file.resolve().parent,
                 )
             )
@@ -427,7 +601,9 @@ def main() -> int:
         print(f"[ERROR] {error}", file=sys.stderr)
     if not errors:
         print(
-            "Compose security: OK (base, storage and archive-only shapes; "
+            "Compose security: OK (base, storage, archive-only and CPU shapes)."
+            if args.cpu_only
+            else "Compose security: OK (base, storage and archive-only shapes; "
             "named vLLM user/filesystem exception)."
         )
     return 1 if errors else 0

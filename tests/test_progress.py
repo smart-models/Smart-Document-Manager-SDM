@@ -178,6 +178,37 @@ async def test_parse_registers_progress_and_finishes_done():
     assert "secret-name" not in r.text
 
 
+@pytest.mark.parametrize("case", ["missing", "error", "generation", "prefix"])
+async def test_partial_parse_progress(monkeypatch, case):
+    from test_parse_blocks import BlockPipeline, ok_page, use_engine_doubles, parse_pdf
+
+    use_engine_doubles(monkeypatch)
+
+    async def incomplete(images):
+        pages = [ok_page() for _ in images]
+        if case == "missing":
+            pages.pop()
+        if case == "error":
+            pages[0] = {"error": "failed"}
+        if case == "generation":
+            pages[0]["quality"] = {"generations": [{"finish_reason": "unknown"}]}
+        return pages
+
+    app = create_app(Settings(), BlockPipeline(incomplete), FakeRecognizer())
+    response = await parse_pdf(app, 3, ID1, max_pages="2" if case == "prefix" else "3")
+    assert response.status_code == 200
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://t"
+    ) as client:
+        snapshot = (await client.get(f"/parse/progress/{ID1}")).json()
+    assert snapshot["state"] == "partial"
+    if case == "missing":
+        assert snapshot["pages_unprocessed"] == 1
+        assert snapshot["pages_done"] == 2
+        assert "missing" in response.json()["pages"][2]["error"]
+        assert response.json()["warnings"][0]["details"]["pages"] == [3]
+
+
 async def test_parse_json_body_registers_progress():
     _, client = _client()
     async with client:

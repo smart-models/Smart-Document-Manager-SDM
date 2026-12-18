@@ -84,6 +84,11 @@ Configured in [`../pyproject.toml`](../pyproject.toml):
 
 ## Behaviour contracts
 
+The CPU candidate has offline tests for generation correlation, document
+and element admission, health, launcher transitions, and acceptance evidence.
+Use `python -m pytest tests -k cpu -q`. Only the separate live verifier uses
+the private trace directory of a dedicated test instance.
+
 - Tests must never read or mutate the repository's real `.env` file; launcher
   and config tests pass `_env_file=None` or isolated `tmp_path` files.
 - Tests must never make real outbound network requests or invoke real Docker

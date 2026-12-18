@@ -153,6 +153,13 @@ async def test_parse_relays_upstream_progress_as_notifications():
     assert not result["isError"]
 
 
+async def test_partial_parse_does_not_report_done_between_polls():
+    handler, _, _ = upstream(sequence(snapshot(1)))
+    seen, result = await parse_over_http(handler)
+    assert not result["isError"]
+    assert seen[-1] == (2, 2, "partial: 2/2 pages")
+
+
 async def test_parse_without_progress_token_never_polls():
     handler, polls, posts = upstream(sequence(snapshot(1)))
     seen, result = await parse_over_http(handler, progress_token=None)

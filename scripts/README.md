@@ -16,8 +16,9 @@ Python or dependencies, modify `.env`, rotate credentials, or download models
 outside the configured containers.
 
 Install Docker Compose **2.24.4 or newer** (the workflow uses
-`config --environment` and health waits), Python **3.11 or newer**, and the
-NVIDIA container runtime described in the root README. The launcher Python
+`config --environment` and health waits) and Python **3.11 or newer**.
+The default GPU mode also needs the NVIDIA container runtime described
+in the root README. The launcher Python
 code uses only the standard library. Use PowerShell 5.1+ or PowerShell 7 on
 Windows; use Bash on Linux/macOS and **Git Bash**, rather than an unconfigured
 WSL stub, when testing the Bash launcher on Windows.
@@ -33,6 +34,7 @@ WSL stub, when testing the Bash launcher on Windows.
    synchronously, waits for API calibration/readiness, and finally starts MCP.
    In [archive-only mode](#archive-only-mode) the vLLM stage becomes a
    stop/remove of any leftover model container and the API skips calibration.
+   In [CPU-only mode](#cpu-only-mode) the private CPU server handles inference.
 4. `down`, `logs`, `status`, `version` and `help` bypass Python. Recovery uses
    `.env.example` when no env file was explicitly selected, and includes the
    `storage` profile even if local `.env` is missing or malformed.
@@ -44,26 +46,27 @@ WSL stub, when testing the Bash launcher on Windows.
 | [`../stack.ps1`](../stack.ps1), [`../stack.sh`](../stack.sh) | Arguments, prerequisites, recovery and execution | Changing shell interfaces or process handling |
 | [`stack_core.py`](stack_core.py) | Pure planner and structured config redaction | Changing service selection, startup order or endpoint summaries |
 | [`gpu_launch.py`](gpu_launch.py) and [`gpu_topology.py`](gpu_topology.py) | NVIDIA inventory, Compose overlays and active topology per project | Changing device selection, service isolation or managed transitions |
+| [`../compose.cpu.yml`](../compose.cpu.yml) | Local CPU images for the API, model and storage bootstrap | Changing CPU service limits or isolation |
 | [`../compose.archive-only.yml`](../compose.archive-only.yml) | Overlay merged after `compose.yml` by archive-only runs: parks `vllm-paddleocr`, strips the API's vLLM dependency and GPU reservation, sets `OCR_ARCHIVE_ONLY=true` | Changing what archive-only mode removes from the standard shape |
 | [`verify_token_config.py`](verify_token_config.py) | API/MCP relationships and storage credentials | Changing supported authentication or storage roles |
-| [`verify_compose_security.py`](verify_compose_security.py) | Publication and hardening checks for standard, archive-only and requested GPU group configurations, each with and without storage | Changing the Compose security boundary |
+| [`verify_compose_security.py`](verify_compose_security.py) | Publication and hardening checks for the standard and archive-only configurations plus the selected CPU or GPU group configuration, each with and without storage | Changing the Compose security boundary |
 | [`configure_storage.py`](configure_storage.py) | Explicit local credential generation | Changing storage setup |
 | [`../tests/test_stack_launchers.py`](../tests/test_stack_launchers.py) | Real-shell tests against fake Docker | Changing commands, flags, recovery or error handling |
 
 ## Interface reference
 
 Run all examples from the repository root. No command accepts a CPU/GPU
-positional: the application always requires an NVIDIA GPU. The optional
+positional argument. The default is GPU inference. The optional
 `storage` profile is selected by `COMPOSE_PROFILES` in `.env`.
 
 | Command | Effect |
 |---|---|
 | `help` | Print usage; also the result of a bare invocation |
 | `version` | Report launcher, Engine and Compose versions; missing tools are reported without failure |
-| `verify` | Check tokens, storage and Compose hardening for standard, archive-only and any requested group, with and without storage. Works without a daemon or GPU. |
+| `verify` | Check tokens, storage and Compose hardening for standard, archive-only and any requested CPU mode or GPU group, with and without storage. Works without a daemon or GPU. |
 | `up` | Verify, build, start in readiness order and report configured URLs |
-| `build` | Build vLLM's security layer, `ocr-api` and, when enabled, `ocr-mcp`; start nothing |
-| `pull` | Refresh the pinned vLLM base and security layer (or pull a custom image), then selected storage images; failures propagate |
+| `build` | Build the selected local model image, `ocr-api` and, when enabled, `ocr-mcp` |
+| `pull` | Refresh the selected model image and selected storage images. CPU mode refreshes both CPU images. |
 | `restart` | Restart selected existing services; retain their environment and images |
 | `config` | Print resolved Compose JSON with credential values redacted |
 | `urls` | Print configured endpoints/authentication state; no live health probe |
@@ -79,7 +82,8 @@ positional: the application always requires an NVIDIA GPU. The optional
 | `--no-build` | `-NoBuild` | up | Reuse existing images |
 | `--wait` | `-Wait` | up | Also wait for the final MCP healthcheck; upstream stages always wait |
 | `--wait-timeout <seconds>` | `-WaitTimeout <seconds>` | up | Positive per-stage readiness budget, default 3600; implies wait |
-| `--skip-verify` | `-SkipVerify` | up | Bypass the general preflight. Host GPU inventory and the dedicated group secret remain required. |
+| `--skip-verify` | `-SkipVerify` | up | Bypass the general preflight. GPU modes still require host inventory and groups need the dedicated secret. |
+| `--cpu-only` | `-CpuOnly` | up/config/verify/build/pull/urls | Force `OCR_CPU_ONLY=true` for this run. See [CPU-only mode](#cpu-only-mode). |
 | `--mcp` / `--no-mcp` | `-Mcp` / `-NoMcp` | up/config/verify/build/pull/restart/urls | Override `MCP_SERVER_ENABLED`; disabled MCP is stopped/removed during up |
 | `--archive-only` | `-ArchiveOnly` | up/config/verify/build/pull/restart/urls | Force `OCR_ARCHIVE_ONLY=true` for this run: serve stored archives with no `vllm-paddleocr`, no GPU reservation and the OCR routes disabled; needs `OCR_STORAGE_ENABLED` and `OCR_STORAGE_BROWSER_ENABLED`, see [Archive-only mode](#archive-only-mode) |
 | `--frontend` / `--no-frontend` | `-Frontend` / `-NoFrontend` | up/config | Override the API's `EXPOSE_FRONTEND` setting |
@@ -150,13 +154,13 @@ with owner UID 1000, or `0440` or `0640` with group GID 1000. On Windows,
 use a restricted ACL. The coordinator and workers read the file at
 `/run/secrets/ocr_gpu_internal`. Its contents never enter Compose.
 
-`verify` and `config` resolve the requested selection offline. Real OCR
+`verify` and `config` resolve the requested selection offline. Real GPU
 `up` checks the host indices and UUIDs with `nvidia-smi` before building
 and rechecks them before changing services. Optional per-UUID limits in
 `.sdm-gpu/overrides.json` apply once the host identities are known.
 Keep the defaults until the individual GPUs have been qualified.
 
-After a build, a change of GPU selection or a fresh group generation first
+After a build, a mode change, change of GPU selection or fresh group generation first
 checks the project and service labels of the old containers and probes
 the running API's authenticated `/stats`. Stop sending work and wait for
 requests to finish before switching. Busy or unreachable APIs block the
@@ -170,8 +174,10 @@ stack. Inspect `status` and `logs` before retrying. The launcher keeps
 named volumes and leaves storage and unrelated applications alone.
 
 The ignored `.sdm-gpu/` directory stores a per-project recovery overlay
-and an atomic JSON record of the selected indices, UUIDs, schema version
-and service names. They are installed before the first start so that a
+and an atomic JSON record of the selected indices, UUIDs, mode and service
+names. Version 2 distinguishes `gpu`, `gpu_group`, `cpu` and `archive_only`.
+The launcher reads version 1 records in memory and writes version 2 on
+the next managed `up`. These files are installed before the first start so that a
 failed startup is recoverable. `status`, `logs`, `restart` and `down` use the
 recorded selection even if the env file later changes. A successful `down`
 clears the active record. Specify the same project name for recovery.
@@ -186,6 +192,40 @@ the launchers instead of `docker compose up --build`: Compose treats `image` as 
 build output tag and that explicit command would overwrite the local custom tag.
 
 ## Behaviour contracts
+
+The CPU qualification harness uses `python -m scripts.verify_cpu_live --output DIR`
+with `OCR_API_BASE_URL` and `UPSTREAM_CLIENT_TOKEN`. Mount DIR/traces at
+`/app/cpu-verification` with write access only for the API user and set
+`SDM_TEST_CPU_TRACE=1` in a dedicated test container. It stays off in ordinary
+deployments. The `--smoke` subset checks the calibration table and always
+leaves release approval open. Keep the signed-off comparative evidence and
+host measurements separate from diagnostic runs. Use a fresh directory
+for collection. Use `--evaluate-only` to recheck the closed run without
+HTTP. It writes only `valutazione.json` and `decisione.md`.
+
+For serial trials, set `SDM_TEST_CPU_BUILD` to the frozen build SHA-256.
+The dedicated model process must append only its post-resize
+`image_tokens->nx = N` and `image_tokens->ny = N` lines to an initially
+empty `traces/grids.log`. Never persist raw debug output. A missing pair
+or a pair reused across submissions invalidates the run.
+Freeze `build`, `fixtures`, `page_hashes`, `gpu`, `expected` and the per-case
+`inputs` SHA-256 map in `protocollo.json`. Before collection, set `expected_counts`
+to a map with exactly one positive integer per case ID in `expected`. Use the
+unit defined by each case. For instance, a `load-25` trial measuring page
+coverage expects 25 pages even when one HTTP request carries the document.
+Each observation's `expected_count` and `observed_count` must both match the
+frozen value for its case. Also freeze `model_sha256` for the CPU
+model and `references_sha256` for the reviewed reference manifest. Include
+the same two lowercase SHA-256 digests at the top level of `misure.json`.
+Missing or mismatched digests prevent approval. Each independent observation in
+`misure.json` must match `prove/<request_id>.json` and include that file's
+SHA-256 as `trace_sha256`. The file contains the observation without the
+digest field, including the case and request IDs, input, build and protocol
+hashes, elapsed seconds, expected and observed counts, errors and verdicts.
+Bind each file to its collection with `requests_sha256`, the SHA-256 of
+the ordered calibration request IDs joined by LF without a trailing LF.
+Extra case files invalidate the run.
+These checks assume trusted measurement writers.
 
 - vLLM and API readiness waits have a finite budget per stage. Cold starts can
   take tens of minutes. A timeout leaves containers available for diagnosis;
@@ -228,6 +268,79 @@ MCP's healthcheck proves its TCP listener is reachable, not authenticated tool
 discovery. `verify` checks configuration without contacting model/S3 services.
 It checks the actual single API token and MCP list; the API does not accept an
 additional service token automatically. Disabling MCP omits MCP auth checks.
+
+### CPU-only mode
+
+NVIDIA remains the default. CPU inference is an experimental option for
+Linux x86-64. Qualification on a physical host without NVIDIA is pending.
+Preview the plan from either shell with
+`pwsh stack.ps1 up -CpuOnly -DryRun -EnvFile .env.example` or
+`bash stack.sh up --cpu-only --dry-run --env-file .env.example`.
+The preview resolves Compose without starting containers or probing NVIDIA.
+To check the template without MCP credentials, run
+`pwsh stack.ps1 verify -CpuOnly -NoMcp -EnvFile .env.example` or
+`bash stack.sh verify --cpu-only --no-mcp --env-file .env.example`.
+Use a configured env file for startup.
+
+Select CPU explicitly with the switch or `OCR_CPU_ONLY=true`. Leave
+`OCR_GPU_DEVICE` and `OCR_GPU_DEVICES` empty at all levels, including
+the shell, and set `OCR_ARCHIVE_ONLY=false`. An explicit GPU index of
+zero conflicts with CPU mode. Missing GPU hardware never selects CPU.
+Only `storage` belongs in `COMPOSE_PROFILES`.
+
+The CPU overlay builds local images for `ocr-cpu-vl` and `ocr-api`.
+Storage initialization reuses the CPU API image. The launcher waits for the
+private model server, starts and provisions optional storage, then waits for
+the API before starting optional MCP. GPU calibration stays off. The server
+has no host port. Use `--no-build` or `-NoBuild` only with prepared images.
+
+The overlay maps `OCR_CPU_PAGE_TIMEOUT` (300 s) and `OCR_CPU_REQUEST_TIMEOUT`
+(1,800 s) to the API page and request limits. The console uses the effective
+request limit plus 60 s. `MCP_CPU_HTTP_TIMEOUT` (1,860 s) must exceed the
+request limit. `MCP_CPU_CHUNK_HTTP_TIMEOUT` (1,980 s) must allow at least
+the request limit plus `OCR_CHUNK_TIMEOUT_SECONDS` and 30 s. These settings
+take precedence in CPU mode only. For separate live checks after starting
+with a command-line switch, also set `OCR_CPU_ONLY=true` in the verifier's
+environment. Each CPU evaluation keeps its verdict, input hashes and exit
+code in a new numbered directory under `valutazioni/`.
+
+Check table headings, row and column counts and totals against the source.
+In a three-page form test both engines merged columns at 200 DPI and lost
+a row at 250 DPI. A complete response without warnings can still contain
+these errors. Compare each amount with its row label before exporting it.
+
+Leave `OCR_API_CPUS` and `OCR_CPU_VL_CPUS` empty to let CPU-only `up` read
+the Docker daemon's logical CPU count. The launcher caps the API at 4 CPUs
+and the model at 8, lowering each default to fit smaller hosts and VMs.
+Positive overrides, including fractional quotas, take precedence. An
+override above the Docker CPU count fails before any build or replacement.
+On a one-CPU host omit the optional storage profile, since SeaweedFS needs
+two CPUs. Offline previews and direct Compose commands use the 4 and 8 CPU
+fallbacks. GPU and archive-only modes retain their existing defaults.
+
+Leave `OCR_LAYOUT_THREADS` and `OCR_CPU_VL_THREADS` empty for automatic
+selection at process startup. Each container counts the physical cores
+within its affinity mask when Linux exposes sibling lists. Otherwise it
+counts allowed logical CPUs. Its cgroup CPU quota limits this count,
+rounded down to whole CPUs with a minimum of one. The model uses that
+budget. Layout uses half the API budget, rounded down with a minimum of
+one, leaving room for other API tasks. These are conservative defaults.
+For a reproducible reference, set `OCR_LAYOUT_THREADS=2` and
+`OCR_CPU_VL_THREADS=8`. Explicit positive values override automatic
+selection, even when they exceed available cores. Docker quotas still apply.
+
+The CPU live verifier records page structure, response completeness and
+generation evidence separately. A clean trace cannot override an incomplete
+response. Collect a fresh run if older measurements lack `payload_complete`.
+CPU element requests are sent once, even after a connection failure.
+
+Change modes with `up`. To return to GPU, clear the CPU switch, set
+`OCR_CPU_ONLY=false` and choose the desired GPU or group. To read stored
+documents only, clear the CPU selection and use archive-only mode with both
+storage roles. The launcher builds before draining the old services and
+keeps named volumes. A failed build leaves the previous selection intact.
+After a drain timeout, inspect `status` and `logs` for partially stopped
+services. Restart uses the saved mode even after environment edits.
 
 ### Archive-only mode
 
@@ -500,7 +613,7 @@ parameter value, can exit 1 before the script body. Bash reports those as 2.
 ## Invariants
 
 `tests/test_stack_core.py` pins startup ordering and service selection,
-including the archive-only plan.
+including the CPU and archive-only plans.
 `tests/test_stack_verifiers.py` pins credential and publication boundaries.
 `tests/test_stack_launchers.py` pins both shells' argv parity, default redaction,
 recovery and destructive confirmation. Keep these synchronized with the flag

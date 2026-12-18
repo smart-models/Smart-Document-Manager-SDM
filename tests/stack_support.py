@@ -43,6 +43,7 @@ _PYTHON_LAUNCHER_NAMES = frozenset(
 _SH_STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$STACK_STUB_LOG"
 if [ "$1" = "info" ]; then
+    if [ "$2" = "--format" ]; then echo 3; fi
     exit "${STACK_STUB_INFO_EXIT:-0}"
 fi
 if [ "$1" = "compose" ] && [ "$2" = "version" ]; then
@@ -94,6 +95,7 @@ exit "${STACK_STUB_OTHER_EXIT:-0}"
 _CMD_STUB = (
     """@echo off
 >>"%STACK_STUB_LOG%" echo %*
+if /I "%~1"=="info" if /I "%~2"=="--format" echo 3
 if /I "%~1"=="info" exit /b %STACK_STUB_INFO_EXIT%
 if /I "%~1"=="compose" if /I "%~2"=="version" (
     if defined STACK_STUB_COMPOSE_MISSING exit /b 1
