@@ -35,6 +35,7 @@ from ocrserver.autotune.gates import (
 )
 from ocrserver.autotune.profile import (
     AutotuneConfig,
+    lane_limit,
     load_profile,
     make_profile,
     profile_matches,
@@ -48,6 +49,7 @@ SAFE_DEFAULTS = {"vl_lanes": 2, "page_parallelism": 1, "layout_threads": None}
 QUICK_LANES = [4, 8]
 FULL_LANES = [2, 4, 8, 16]
 PROMOTION_MARGIN = 0.05
+MAX_CORPUS_REGRESSION = 0.05
 
 
 class MeasurementIsolationError(RuntimeError):
@@ -61,12 +63,23 @@ def _layout_thread_candidates(cpu_count: int) -> list[int | None]:
     return [None, max(1, cpu_count // 2)]
 
 
-def _search_space(fingerprint: dict, mode: str) -> dict:
+def _search_space(fingerprint: dict, mode: str, objective: str) -> dict:
     cpu = fingerprint.get("effective_cpu_count", fingerprint.get("cpu_count", 0))
+    gpu_layout = fingerprint.get("layout_device_type") == "gpu"
+    cap = lane_limit(fingerprint, objective)
     lanes = FULL_LANES if mode == "full" else QUICK_LANES
-    # Each measurement runs the full calibration set (tens of seconds), so quick
-    # mode only sweeps vl_lanes; layout_threads is explored in full mode.
-    layout = _layout_thread_candidates(cpu) if mode == "full" else [None]
+    if gpu_layout and mode == "full":
+        lanes = (2, 4, 8, 12, 16, 24, 32, 48, 64)
+    lanes = [n for n in lanes if n <= cap]
+    if gpu_layout and objective != "latency" and cap > 2:
+        if mode == "quick":
+            # Probe at most three points, including the actual engine boundary.
+            lanes = [n for n in (4, 8, 16, 32, 64) if n < cap][-2:] + [cap]
+        elif cap not in lanes:
+            lanes.append(cap)
+    layout = (
+        _layout_thread_candidates(cpu) if mode == "full" and not gpu_layout else [None]
+    )
     return {
         "vl_lanes": lanes,
         "page_parallelism": [1],
@@ -84,8 +97,54 @@ def _sweep_candidates(space: dict) -> list[dict]:
     return candidates
 
 
-def _score_candidate(measurement: dict, objective: str) -> float:
+def _quick_pair_count(baseline: dict, candidates: int, remaining: float) -> int:
+    """Reserve time for both passes before spreading them across the sweep."""
+    seconds = baseline["measurement_seconds"] / baseline["repetitions"]
+    if seconds <= 0:
+        return candidates
+    return sum(2 * n * seconds < remaining for n in range(1, candidates + 1))
+
+
+def _document_metrics(measurement: dict, items: list, objective: str) -> None:
+    """Track all PDFs and, for throughput, the multi-region reports separately."""
+    pdfs = [i for i, item in enumerate(items) if item.kind == "pdf"]
+    images = [i for i, item in enumerate(items) if item.kind != "pdf"]
+    if not pdfs or not images:
+        raise ValueError("GPU calibration requires both documents and images")
+    runs = [r["durations_seconds"] for r in measurement["_replicas"]]
+
+    # Average time for each PDF before combining them. Comparing these rates
+    # is equivalent to taking the geometric mean of the per-PDF speedups.
+    def rates(indices: list[int]) -> tuple[float, list[float]]:
+        times = [statistics.mean(run[i] for run in runs) for i in indices]
+        return 60 / statistics.geometric_mean(times), [
+            60 / statistics.geometric_mean(run[i] for i in indices) for run in runs
+        ]
+
+    measurement["geomean_documents_per_min"], measurement["_document_rates"] = rates(
+        pdfs
+    )
     if objective == "throughput":
+        reports = [i for i in pdfs if items[i].gpu_only]
+        measurement["report_documents_per_min"], measurement["_report_rates"] = rates(
+            reports
+        )
+    rank = math.ceil(0.95 * len(images)) - 1
+    measurement["image_p95_seconds"] = max(
+        sorted(run[i] for i in images)[rank] for run in runs
+    )
+
+
+def _score_candidate(measurement: dict, objective: str, items: list) -> float:
+    if any(item.gpu_only for item in items):
+        _document_metrics(measurement, items, objective)
+        if objective == "throughput":
+            score = measurement["report_documents_per_min"]
+        else:
+            score = measurement["geomean_documents_per_min"] / max(
+                measurement["image_p95_seconds"], 0.001
+            )
+    elif objective == "throughput":
         score = measurement["pages_per_min"]
     elif objective == "latency":
         score = -measurement["p95_seconds"]
@@ -154,6 +213,10 @@ def _measure_candidate(
     ]
     agg["p95_seconds"] = max(result["p95_seconds"] for result in results)
     agg["durations_seconds"] = all_durations
+    if "reread_seconds" in agg:
+        agg["reread_seconds"] = [
+            seconds for result in results for seconds in result["reread_seconds"]
+        ]
     agg["cers"] = [
         max(result["cers"][index] for result in results) for index in range(len(items))
     ]
@@ -169,6 +232,7 @@ def _measure_candidate(
         default=0.0,
     )
     agg["outputs"] = baseline_outputs
+    agg["unresolved_tables"] = sum(r.get("unresolved_tables", 0) for r in results)
     memory_verified = all(
         finite_number(result.get("kv_cache_pct"))
         and result["kv_cache_pct"] <= 1
@@ -194,29 +258,120 @@ def _measure_candidate(
     return agg
 
 
+def _reading_rejections(
+    measurement: dict, baseline: dict, items: list, *, confirmed: bool
+) -> list[str]:
+    """Keep the original CER guard and check each additional PDF separately."""
+    reasons = []
+    original = []
+    for item, value in zip(items, measurement["cers"], strict=True):
+        if not item.gpu_only:
+            original.append(value)
+        elif not quality_gate_absolute([value]).passed:
+            reasons.append(f"unreliable OCR on {item.name}")
+    quality = quality_gate_absolute(original)
+    if not quality.passed:
+        reasons.append(quality.reason)
+    if confirmed:
+        for key, label in (
+            ("_ppm_samples", "whole corpus"),
+            ("_document_rates", "PDF"),
+            ("_report_rates", "multi-region PDF"),
+        ):
+            if key in measurement:
+                gate = stability_gate(measurement[key])
+                if not gate.passed:
+                    reasons.append(f"{label} {gate.reason}")
+    if measurement["unresolved_tables"]:
+        reasons.append("unresolved table suspects")
+    reference_tables = baseline["_replicas"][0].get("_table_signatures")
+    if any(
+        replica.get("_table_signatures") != reference_tables
+        for replica in measurement["_replicas"]
+    ):
+        reasons.append("table structure or checkboxes differ from baseline")
+    for result in measurement["_replicas"]:
+        gate = output_equivalence_gate(result["outputs"], baseline["outputs"])
+        if not gate.passed:
+            reasons.append(gate.reason)
+            break
+    if measurement["output_variation_cer"] > 0.002:
+        reasons.append("candidate output changed across repetitions")
+    return reasons
+
+
+def _baseline_rejections(
+    measurement: dict, items: list, elapsed: float, budget: float
+) -> list[str]:
+    gates = (
+        memory_gate(measurement["kv_cache_pct"], measurement["had_preemption"]),
+        deadline_gate(elapsed, budget),
+    )
+    reasons = [gate.reason for gate in gates if not gate.passed]
+    reasons.extend(_reading_rejections(measurement, measurement, items, confirmed=True))
+    return reasons
+
+
 def _candidate_rejections(
     measurement: dict,
     baseline: dict,
+    items: list,
     elapsed: float,
     budget: float,
     *,
     confirmed: bool,
+    incumbent: dict,
 ) -> list[str]:
     gates = [
-        quality_gate_absolute(measurement["cers"]),
         quality_gate_relative(
             measurement["cers"], baseline["cers"], max_worsening=0.01
         ),
-        output_equivalence_gate(measurement["outputs"], baseline["outputs"]),
         memory_gate(measurement["kv_cache_pct"], measurement["had_preemption"]),
         deadline_gate(elapsed, budget),
     ]
-    if confirmed:
-        gates.append(stability_gate(measurement["_ppm_samples"]))
     reasons = [gate.reason for gate in gates if not gate.passed]
-    if measurement["output_variation_cer"] > 0.002:
-        reasons.append("candidate output changed across repetitions")
+    if "_document_rates" in measurement:
+        # Bound total runtime loss even when several short PDFs get faster.
+        reference = max(baseline["pages_per_min"], incumbent["pages_per_min"])
+        if measurement["pages_per_min"] < reference * (1 - MAX_CORPUS_REGRESSION):
+            reasons.append(
+                f"whole-corpus throughput loss exceeds {MAX_CORPUS_REGRESSION:.0%}"
+            )
+        if "_report_rates" in measurement:
+            metric = "geomean_documents_per_min"
+            reference = max(baseline[metric], incumbent[metric])
+            if measurement[metric] < reference * (1 - MAX_CORPUS_REGRESSION):
+                reasons.append(
+                    f"PDF throughput loss exceeds {MAX_CORPUS_REGRESSION:.0%}"
+                )
+    reasons.extend(
+        _reading_rejections(measurement, baseline, items, confirmed=confirmed)
+    )
     return reasons
+
+
+def _quick_recheck(
+    measurements: list[dict], best_score: float, remaining: float
+) -> list[dict]:
+    """Spend at most one extra pass on a recoverable, faster GPU candidate."""
+    for m in sorted(measurements[1:], key=lambda x: x.get("score", 0), reverse=True):
+        if m.get("score", 0) <= best_score * (1 + PROMOTION_MARGIN):
+            break
+        if (
+            m.get("repetitions") != 2
+            or len(m["rejection_reasons"]) != 1
+            or remaining <= m["measurement_seconds"] / 2
+        ):
+            continue
+        rates = m["_ppm_samples"]
+        if stability_gate(rates).passed:
+            continue  # The rejection was for something other than overall timing.
+        # With two positive observations, adding sum(x²)/sum(x) minimizes
+        # the three-sample CV. Use it only to rule out impossible recoveries.
+        optimum = sum(x * x for x in rates) / sum(rates)
+        if stability_gate([*rates, optimum]).passed:
+            return [m]
+    return []
 
 
 def _measurement_record(measurement: dict) -> dict:
@@ -257,11 +412,16 @@ def run(
     if config.mode == "off":
         return {"action": "disabled", "reason": "autotune is off"}
 
-    space = _search_space(fingerprint, config.mode)
     from ocrserver.config import load_settings
 
     settings = load_settings(env, None)
-    baseline_candidate = dict(SAFE_DEFAULTS)
+    cap = settings.vl_max_num_seqs
+    if fingerprint.get("resolved_seq_limit", cap) != cap:
+        raise ValueError("Fingerprint and effective sequence limit differ")
+    space = _search_space(
+        {**fingerprint, "resolved_seq_limit": cap}, config.mode, config.objective
+    )
+    baseline_candidate = {**SAFE_DEFAULTS, "vl_lanes": settings.vl_lanes}
     for field, key in (
         ("vl_lanes", "OCR_VL_LANES"),
         ("layout_threads", "OCR_LAYOUT_THREADS"),
@@ -274,6 +434,7 @@ def run(
         return {
             "action": "dry-run",
             "search_space": space,
+            "baseline_candidate": baseline_candidate,
             "fingerprint_sha256": fingerprint_digest(fingerprint),
         }
 
@@ -293,7 +454,7 @@ def run(
         return {
             "action": "fallback",
             "reason": "no measure_fn provided (real measurement requires live vLLM)",
-            "decisions": dict(SAFE_DEFAULTS),
+            "decisions": dict(baseline_candidate),
         }
 
     from calibration.generate import load_ground_truth
@@ -301,6 +462,8 @@ def run(
     cal_dir = Path(__file__).resolve().parent.parent.parent / "calibration"
     gt_path = cal_dir / "ground_truth.json"
     calibration_items = load_ground_truth(gt_path)
+    if fingerprint.get("layout_device_type") != "gpu" or config.objective == "latency":
+        calibration_items = [item for item in calibration_items if not item.gpu_only]
 
     samples = 2
     start = time.monotonic()
@@ -315,36 +478,51 @@ def run(
             samples,
             deadline=deadline,
         )
-        best_score = _score_candidate(baseline, config.objective)
+        best_score = _score_candidate(baseline, config.objective, calibration_items)
+        reasons = _baseline_rejections(
+            baseline, calibration_items, time.monotonic() - start, config.max_seconds
+        )
+        # A long serial form can disrupt aggregate throughput even when both
+        # PDF rates are stable. Retry only this timing failure, never an OCR
+        # or memory failure. All three samples must pass the original gates.
+        if (
+            "_report_rates" in baseline
+            and len(reasons) == 1
+            and not stability_gate(baseline["_ppm_samples"]).passed
+            and deadline - time.monotonic() > baseline["measurement_seconds"] / samples
+        ):
+            previous = baseline
+            baseline = _measure_candidate(
+                measure_fn,
+                dict(baseline_candidate),
+                calibration_items,
+                samples + 1,
+                deadline=deadline,
+                initial_results=previous["_replicas"],
+            )
+            baseline["measurement_seconds"] += previous["measurement_seconds"]
+            best_score = _score_candidate(baseline, config.objective, calibration_items)
+            reasons = _baseline_rejections(
+                baseline,
+                calibration_items,
+                time.monotonic() - start,
+                config.max_seconds,
+            )
     except Exception as exc:  # noqa: BLE001 - a failed backend measurement rejects tuning
         logger.warning("Baseline measurement rejected (%s)", type(exc).__name__)
         return {
             "action": "fallback",
             "reason": "baseline measurement is incomplete or invalid",
-            "decisions": dict(SAFE_DEFAULTS),
+            "decisions": dict(baseline_candidate),
         }
-    baseline_gates = (
-        quality_gate_absolute(baseline["cers"]),
-        stability_gate(baseline["_ppm_samples"]),
-        memory_gate(baseline["kv_cache_pct"], baseline.get("had_preemption", False)),
-        deadline_gate(time.monotonic() - start, config.max_seconds),
-    )
-    reasons = [gate.reason for gate in baseline_gates if not gate.passed]
     if reasons:
         return {
             "action": "fallback",
             "reason": "baseline failed gates: " + "; ".join(reasons),
-            "decisions": dict(SAFE_DEFAULTS),
+            "decisions": dict(baseline_candidate),
             "measurements": [_measurement_record(baseline)],
         }
 
-    if baseline.get("output_variation_cer", 0.0) > 0.002:
-        return {
-            "action": "fallback",
-            "reason": "baseline output was not deterministic across repetitions",
-            "decisions": dict(SAFE_DEFAULTS),
-            "measurements": [_measurement_record(baseline)],
-        }
     best = baseline
     baseline["score"] = best_score
     baseline["accepted"] = True
@@ -354,9 +532,22 @@ def run(
 
     # 2. Sweep: promote a candidate only if it beats the baseline score without
     #    regressing quality/stability/memory, and within the time budget.
-    for candidate in _sweep_candidates(space):
-        if candidate == baseline_candidate:
+    candidates = [c for c in _sweep_candidates(space) if c != baseline_candidate]
+    paired = 0
+    if config.mode == "quick" and "_report_rates" in baseline:
+        paired = _quick_pair_count(
+            baseline, len(candidates), deadline - time.monotonic()
+        )
+    # Mirror the candidate order to spread thermal drift across the pairs.
+    # The smallest pair runs back to back in the middle. Confirm and rank
+    # in ascending order, preserving the promotion margin and tie policy.
+    first_passes: dict[int, dict] = {}
+    failed: set[int] = set()
+    schedule = [*range(paired - 1, 0, -1), *range(len(candidates))]
+    for index in schedule:
+        if index in failed:
             continue
+        candidate = candidates[index]
         elapsed = time.monotonic() - start
         if not deadline_gate(elapsed, config.max_seconds).passed:
             logger.warning("autotune deadline reached after %.1fs", elapsed)
@@ -374,16 +565,24 @@ def run(
                 logger.info("Reserving remaining autotune budget for confirmation")
                 break
 
+        first = first_passes.pop(index, None)
+        opening = 0 < index < paired and first is None
         try:
             logger.info("Measuring autotune candidate %s", candidate)
             m = _measure_candidate(
                 measure_fn,
                 candidate,
                 calibration_items,
-                1 if config.mode == "full" else samples,
+                1 if opening or config.mode == "full" else samples,
                 deadline=deadline,
+                initial_results=first["_replicas"] if first else None,
             )
-            score = _score_candidate(m, config.objective)
+            if opening:
+                first_passes[index] = m
+                continue
+            if first:
+                m["measurement_seconds"] += first["measurement_seconds"]
+            score = _score_candidate(m, config.objective, calibration_items)
         except MeasurementIsolationError:
             return {
                 "action": "fallback",
@@ -392,6 +591,7 @@ def run(
             }
         except Exception as exc:  # noqa: BLE001 - retain the verified baseline on failure
             logger.warning("Candidate measurement rejected (%s)", type(exc).__name__)
+            failed.add(index)
             measurements.append(
                 {
                     "candidate": candidate,
@@ -406,9 +606,11 @@ def run(
         reasons = _candidate_rejections(
             m,
             baseline,
+            calibration_items,
             time.monotonic() - start,
             config.max_seconds,
             confirmed=confirmed,
+            incumbent=best,
         )
         m["accepted"] = confirmed and not reasons
         m["phase"] = "confirmed" if confirmed else "screened"
@@ -424,18 +626,31 @@ def run(
             best_score = score
             m["promoted"] = True
 
+    for partial in first_passes.values():
+        partial.update(
+            accepted=False,
+            promoted=False,
+            phase="incomplete",
+            rejection_reasons=["time budget exhausted before confirmation"],
+        )
+        measurements.append(partial)
+
     # Full mode allocates second passes in score order. Screening always uses
     # the entire corpus, but a single pass can never become a runtime profile.
     # This is a two-stage race, not a statistical confidence guarantee.
-    if config.mode == "full":
-        contenders = sorted(
-            (
-                m
-                for m in measurements[1:]
-                if m.get("_replicas") and not m["rejection_reasons"]
-            ),
-            key=lambda m: m["score"],
-            reverse=True,
+    if config.mode == "full" or "_report_rates" in baseline:
+        contenders = (
+            sorted(
+                (
+                    m
+                    for m in measurements[1:]
+                    if m.get("_replicas") and not m["rejection_reasons"]
+                ),
+                key=lambda m: m["score"],
+                reverse=True,
+            )
+            if config.mode == "full"
+            else _quick_recheck(measurements, best_score, deadline - time.monotonic())
         )
         for m in contenders:
             if m["score"] <= best_score + abs(best_score) * PROMOTION_MARGIN:
@@ -447,11 +662,11 @@ def run(
                     measure_fn,
                     m["candidate"],
                     calibration_items,
-                    samples,
+                    m["repetitions"] + 1,
                     deadline=deadline,
                     initial_results=m["_replicas"],
                 )
-                score = _score_candidate(confirmed, config.objective)
+                score = _score_candidate(confirmed, config.objective, calibration_items)
             except MeasurementIsolationError:
                 return {
                     "action": "fallback",
@@ -469,9 +684,11 @@ def run(
             reasons = _candidate_rejections(
                 m,
                 baseline,
+                calibration_items,
                 time.monotonic() - start,
                 config.max_seconds,
                 confirmed=True,
+                incumbent=best,
             )
             m["accepted"] = not reasons
             m["rejection_reasons"] = reasons

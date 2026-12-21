@@ -1,0 +1,66 @@
+# Explicit CPU mode. Keep the NVIDIA service inactive.
+services:
+  vllm-paddleocr:
+    profiles: [ocr-inference]
+
+  ocr-api:
+    image: ocr-api:cpu
+    build: {context: ., dockerfile: Dockerfile.cpu, target: ocr-api-cpu}
+    deploy: !reset {}
+    depends_on: !override
+      ocr-cpu-vl: {condition: service_healthy}
+    volumes: !reset []
+    mem_limit: 8g
+    shm_size: 512m
+    environment:
+      SDM_RUNTIME_ID: !reset null
+      FLAGS_gpu_memory_limit_mb: !reset null
+      OCR_AUTOTUNE_PROFILE: !reset null
+      OCR_VLLM_HARDWARE_FILE: !reset null
+      OCR_CPU_ONLY: "true"
+      OCR_PAGE_TIMEOUT: ${OCR_CPU_PAGE_TIMEOUT:-300}
+      OCR_REQUEST_TIMEOUT: ${OCR_CPU_REQUEST_TIMEOUT:-1800}
+      OCR_ARCHIVE_ONLY: "false"
+      OCR_VLLM_URL: http://ocr-cpu-vl:8080/v1
+      OCR_HF_CACHE_DIR: /models/hf
+      OCR_AUTOTUNE: "off"
+      OCR_VL_LANES: "1"
+      OCR_VL_MAX_INFLIGHT: "1"
+      OCR_VLLM_MAX_NUM_SEQS: "1"
+      OCR_PAGE_PARALLELISM: "1"
+      OCR_TABLE_REREAD: "true"
+
+  ocr-mcp:
+    environment:
+      MCP_HTTP_TIMEOUT: ${MCP_CPU_HTTP_TIMEOUT:-1860}
+      MCP_CHUNK_HTTP_TIMEOUT: ${MCP_CPU_CHUNK_HTTP_TIMEOUT:-1980}
+
+  storage-init:
+    image: ocr-api:cpu
+    build: {context: ., dockerfile: Dockerfile.cpu, target: ocr-api-cpu}
+
+  ocr-cpu-vl:
+    image: ocr-cpu-vl:latest
+    container_name: ocr-cpu-vl
+    build: {context: ., dockerfile: Dockerfile.cpu, target: cpu-server}
+    networks: [ocr-private]
+    init: true
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 200
+    cpus: ${OCR_CPU_VL_CPUS:-8.0}
+    mem_limit: ${OCR_CPU_VL_MEMORY:-8g}
+    environment:
+      OCR_CPU_VL_THREADS: ${OCR_CPU_VL_THREADS:-}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 180s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}

@@ -10,6 +10,7 @@ import {
   alertHtml,
   adjustCounterMetrics,
   autotuneTiles,
+  backendInfo,
   buildOcrHelp,
   buildParseHelp,
   chartMarkdown,
@@ -28,12 +29,13 @@ import {
   otslToHtml,
   pageLimitValidationError,
   pagesMarkdown,
+  partialOcr,
   parseEndpointMetrics,
   parseRejectedTotal,
   parseStorageMetrics,
   RAG_HELP,
   processStartTime,
-  spottingRegions,
+  spottingBlocks,
   statusTile,
   uploadValidationError,
   validateParseResponse,
@@ -134,7 +136,7 @@ const ragPanel = mountRagSelection(
 );
 const storagePanel = mountStorage(document.getElementById("storage-root"), api);
 const ragStoragePanel = mountRagStorage(document.getElementById("rag-storage-root"), api, {
-  onSelect: (value, file, parent) => ragPanel.select(value, file, parent),
+  onSelect: ragPanel.select,
   onClear: () => ragPanel.clear(),
 });
 
@@ -221,11 +223,12 @@ async function pollHealthInner() {
     const validationError = validateHealthResponse(data);
     if (validationError) throw new Error(validationError);
     archiveOnly = data.mode === "archive_only" || data.ocr_enabled === false;
-    apiHealthy = data.status === "healthy";
+    const backend = backendInfo(data);
+    apiHealthy = data.status === "healthy" && (archiveOnly || data.backend_status == null || backend.status === "reachable");
     servicesReady = apiHealthy && !archiveOnly;
     el.className = `conn-health ${apiHealthy ? "ok" : "bad"}`;
     setText(status, data.status.toUpperCase());
-    detail.textContent = `${archiveOnly ? "archive-only · " : ""}vllm ${data.vllm} · ${data.model} · ${result.elapsed.toFixed(3)}s`;
+    detail.textContent = `${archiveOnly ? "archive-only · " : ""}${backend.name} ${backend.status} · ${data.model} · ${result.elapsed.toFixed(3)}s`;
   } catch (error) {
     archiveOnly = false;
     apiHealthy = false;
@@ -621,7 +624,9 @@ parseRun.addEventListener('click', async () => {
           renderParseResults(result.data, file, result);
           lastParseRun = { file, options: JSON.stringify(options), label: file.name };
           refreshParseForm();
-          status.textContent = `Parse complete: ${result.data.pages.length} pages.`;
+          status.textContent = partialOcr(result.data)
+            ? "Partial OCR. Review the page errors and warnings before using this document."
+            : `Parse complete: ${result.data.pages.length} pages.`;
           if (wanted.download) {
             try {
               const base = downloadBaseName(file.name);
@@ -661,6 +666,7 @@ function truncationSummary(warnings) {
     parts.push(Number.isInteger(kept) && Number.isInteger(total) ? `${kept}/${total} pages` : "pages");
   }
   if (images) parts.push(`${images} images`);
+  if (warnings.some(w => w.code === "generation_truncated")) parts.push("generation");
   return parts.join(" · ") || "no";
 }
 
@@ -694,6 +700,10 @@ function renderParseResults(data, file, { storageStatus = "", jobId = "" } = {})
     <div class="metric"><div class="metric-label">storage</div><div class="metric-value${storage.cls}">${esc(storage.text)}</div></div>`;
   c.appendChild(metrics);
 
+  if (partialOcr(data)) {
+    c.append(alertEl("Partial OCR. Do not index as a complete document."));
+    for (const warning of data.warnings) c.append(warningEl(warning));
+  }
   if (!data.pages.length) {
     c.appendChild(alertEl('NO PAGES RETURNED'));
     return;
@@ -782,7 +792,10 @@ ocrRun.addEventListener('click', async () => {
           renderOcrResults(result.data, file, size);
           lastOcrRun = { file, options: JSON.stringify(options), label: `${file.name}, ${options.task}` };
           refreshOcrForm();
-          status.textContent = `Recognition complete: ${visibleText(result.data).length} characters.`;
+          status.textContent = partialOcr(result.data)
+            ? "Partial OCR. Review recognition warnings before using the result."
+            : emptySpotting(result.data) ? "Nessuna regione rilevata"
+            : `Recognition complete: ${visibleText(result.data).length} characters.`;
           if (download) {
             try {
               const base = downloadBaseName(file.name);
@@ -827,31 +840,8 @@ function imageSize(file, signal) {
   });
 }
 
-// Spotting boxes arrive in the server's order: legacy [[x1,y1,x2,y2]]
-// rectangles first, then one box per LOC region. LOC boxes are normalized
-// 0–1000 units; legacy ones are pixels of the image the model saw, which the
-// server upscales 2× when both sides are under 1500 px (preprocess_for_spotting).
-// Both are scaled onto the original image for the overlay and region list.
-const SPOTTING_UPSCALE_THRESHOLD = 1500;
-
-function spottingBlocks(data, size) {
-  if (data.task !== "spotting") return null;
-  const boxes = data.boxes || [];
-  const regions = spottingRegions(data.result);
-  const legacy = Math.max(0, boxes.length - regions.length);
-  const upscaled = size && size.width < SPOTTING_UPSCALE_THRESHOLD && size.height < SPOTTING_UPSCALE_THRESHOLD;
-  const pixelScale = upscaled ? 0.5 : 1;
-  return boxes.map((box, i) => {
-    const isLegacy = i < legacy;
-    const scale = isLegacy ? [pixelScale, pixelScale]
-      : size ? [size.width / 1000, size.height / 1000] : [1, 1];
-    return {
-      type: "text",
-      content: isLegacy ? "" : regions[i - legacy]?.text || "",
-      order: i + 1,
-      bbox: box.map((v, k) => v * scale[k % 2]),
-    };
-  });
+function emptySpotting(data) {
+  return data.task === "spotting" && !data.result.trim() && !data.boxes?.length;
 }
 
 // Formulas via KaTeX, rich Markdown/HTML through the sanitizer, OTSL rebuilt
@@ -859,6 +849,7 @@ function spottingBlocks(data, size) {
 // location tokens live in the overlay and the regions tab. The raw tab always
 // keeps the exact model output.
 function ocrResultHtml(data) {
+  if (emptySpotting(data)) return `<p class="caption">Nessuna regione rilevata</p>`;
   if (!data.result) return `<p class="caption">No text recognized.</p>`;
   if (data.task === "formula") return `<div class="result-text formula-preview">${renderFormula(data.result)}</div>`;
   if (ocrResultMode(data.task, data.result) === "rich") {
@@ -899,6 +890,7 @@ function renderOcrResults(data, file, size) {
     <div class="metric"><div class="metric-label">truncated</div><div class="metric-value${truncated ? " down" : ""}">${truncated ? "yes" : "no"}</div></div>`;
   c.appendChild(metrics);
 
+  if (partialOcr(data)) c.append(alertEl("Partial OCR. Review recognition warnings before using the result."));
   for (const w of data.warnings || []) {
     c.appendChild(warningEl(w));
   }
@@ -1053,7 +1045,7 @@ async function monitorTickInner(signal) {
   const healthState = !healthOk ? "unknown"
     : String(hd.status || "").toLowerCase() === "healthy" ? "up"
       : String(hd.status || "").toLowerCase() === "degraded" ? "degraded" : "down";
-  const vllmRaw = String(hd.vllm || "").toLowerCase();
+  const vllmRaw = String(backendInfo(hd).status || "").toLowerCase();
   // "disabled" is the archive-only API's deliberate absence of a model
   // server: shown neutral, never as DOWN.
   const vllmState = !healthOk ? "unknown"
@@ -1061,7 +1053,7 @@ async function monitorTickInner(signal) {
       : vllmRaw === "disabled" ? "disabled" : "down";
   setHtml(document.getElementById("mon-badges"), `<div class="metric-row">` +
     statusTile("health", healthState, healthState === "down" ? String(hd.status || "") : "") +
-    statusTile("vllm", vllmState, vllmState === "down" ? vllmRaw : "") +
+    statusTile(backendInfo(hd).name, vllmState, vllmState === "down" ? vllmRaw : "") +
     `</div>`);
 
   // Unreachable and "answered with an error" are different diagnoses.

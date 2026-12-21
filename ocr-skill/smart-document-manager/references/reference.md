@@ -117,13 +117,14 @@ Two warnings report how well a page was read, each with
 `target={"field":"page","index":<0-based>}`; neither sets a page `error`:
 
 - `layout_low_confidence`: the page's layout boxes scored low
-  (`details.layout_score` under `details.threshold`, 0.5). When the layout fails
+  (`details.layout_score` under `details.threshold`, 0.55). When the layout fails
   this way about half of the page's text is left out; a dense page of many small
   blocks can also score low and be complete. A reason to check the page.
-- `table_suspect`: a table or list block (`details.block_id`, `block_type`) was
-  read in a loop. `details.reason`: `low_density` (far too little text for its
-  size: `megapixels`, `chars`), `cut_repetition` (the text ends where a runaway
-  dot leader was cut) or `repeated_rows` (rows repeated to the end).
+- `table_suspect` identifies a table or list by `details.block_id` and
+  `block_type`. The possible reasons in `details.reason` are `low_density`
+  (little text for its size in `megapixels` and `chars`), `cut_repetition`
+  (a truncated dot leader), `repeated_rows` (rows repeated to the end) or
+  `footnote_overlap` (the last row may repeat a separate note).
   `details.reread` says what became of it:
   - `kept`: a second reading replaced the first and the warning is `info`. It
     passed the same checks, so it is usually whole, not surely: tell the user
@@ -133,7 +134,9 @@ Two warnings report how well a page was read, each with
     the reading failed); the first stays.
   - `off`: the server runs with `OCR_TABLE_REREAD=false`; the first stays.
 
-  With `rejected`, `skipped` or `off` treat the block's text as incomplete.
+  With `rejected`, `skipped` or `off` check the source before relying on
+  the block. For `footnote_overlap` check for double counting and keep
+  both blocks visible. For other reasons treat the text as incomplete.
 
 The result has `pages`, `model_name`, `pipeline_version`, `processing_time_ms`,
 `warnings`, `usage` and `json_rag`. `usage` (`tokenizer`, `content_tokens`,
@@ -149,11 +152,22 @@ with one of the two warnings above, also when its block was re-read and
 existed). Its chunks carry no mark: read the two lists before loading chunks
 into a vector store.
 
+For `generation_truncated` or `generation_unverified`, preserve the available
+text and report the affected page, block and pass when known. A requested
+export returns `json_rag=null` with `json_rag_incomplete_ocr`. The archive
+keeps `json_ocr.json` and omits `json_rag.json`. A page prefix or recovery
+export with `failed_pages` or `unprocessed_pages` remains partial. Check
+`metadata.partial_ocr` and the manifest warnings even on old archives with
+`partial_ocr=false`. A completed archive write proves only that files were saved.
+
 Each page has `page` (1-based) and nullable `width`, `height` (raster size, the
-coordinate space of `bbox`), `markdown`, `blocks`, `images`, `image_names` and
-`error`. Each block has `type`, `bbox`, `content`, `content_tokens`, and
-nullable `order`, `block_id`, `group_id`, `global_block_id`, `global_group_id`,
-`polygon`. Unknown block types pass through and must not be discarded. `images`
+coordinate space of `bbox`), `markdown`, `blocks`, `images`, `image_names`,
+`error` and `geometry` (`rectify_requested` and the layout model's five
+`warp_params`, or `null`; the server's `OCR_LAYOUT_RECTIFY` decides the
+request, never the caller). Each block has `type`, `bbox`, `content`,
+`content_tokens`, and nullable `order`, `block_id`, `group_id`,
+`global_block_id`, `global_group_id`, `polygon` (the region's four corners
+from PaddleOCR-VL 1.8; `bbox` is Paddle's own rectangle, which can differ from the corners' extent). Unknown block types pass through and must not be discarded. `images`
 are base64 PNG crops paired with `image_names`, not full-page renders. With
 archiving on, read single crops from the archive's `images/` files with
 `ocr_download_storage_file`, which returns them as images, instead of setting
@@ -200,6 +214,17 @@ is nonnegative and below the budget. Margins may instead use `text`. Table
 headers may use `first_row` (an explicit user assumption) or `none`. `source_id`
 and BCP-47 `lang` are metadata, never recognition settings.
 
+With `preserve_tables=true`, an oversized data table returns 422 in strict
+mode and becomes a single overflow chunk with `strictly=false`. A recognized
+table of contents (explicit references such as `Pag. 10`, `p. 3` or `page 7`)
+can split between row groups if each group fits. Each entry stays with its
+page and the chunks carry `table_index_rows`. If one group exceeds the budget,
+the whole index follows the protected-table policy. A figure in a table cell
+keeps its original `<img>` tag and file reference when the cell fits. When
+cell splitting is enabled and a cell exceeds the budget, the chunker tries
+the figure's meaningful alternative text before splitting the value. In that representation the source span points to
+the original tag, where the file reference can be recovered.
+
 Truncation and partial input:
 
 - Document mode without `max_pages`: a document longer than `OCR_MAX_PAGES` is
@@ -207,7 +232,10 @@ Truncation and partial input:
   `max_pages`, `total_pages`) before any inference. Pass `max_pages` to accept
   the prefix.
 - Existing JSON with `pages_truncated` needs `accept_truncated=true`.
-- Any failed or unprocessed page returns 422 `incomplete_ocr`, with no override.
+- Failed or unprocessed pages and truncated or unverified generations return
+  422 `incomplete_ocr`, with no override. For `source_key`, the MCP also
+  checks the manifest before downloading the parse and can refuse locally.
+  Never index an accepted `page_prefix` as a complete document.
 
 The result is exactly `{"chunks":[...]}` with contiguous numeric IDs from 0, final
 text, exact PaddleOCR token counts and flat chunk metadata; `outputSchema`
@@ -252,13 +280,18 @@ OCR_CHUNK_TIMEOUT_SECONDS + 30`. Capacity 503 is retryable only by choice.
 
 Recognition returns `result`, `task`, `boxes`, `model_name`,
 `processing_time_ms`, `warnings`. `boxes` is null except for spotting; an empty
-list is valid. LOC quadrilaterals become axis-aligned envelopes in normalised
-0–1000 units, not pixels; legacy numeric rectangles keep their own scale. The
-spotting `result` keeps the raw `<|LOC_n|>` tokens after each line; `boxes` is
-their parsed form. Small
-spotting inputs can be upscaled 2x without converting LOC units. Malformed or
-partial coordinates produce `spotting_invalid_coordinates` or
-`spotting_incomplete_coordinates`.
+list with empty text means no regions were detected. Spotting keeps raw
+`<|LOC_n|>` tokens in `result`. The `boxes` array lists legacy rectangles in
+PNG pixels first and then LOC envelopes in normalised 0–1000 units.
+Use the upright original dimensions and the per-side margins
+`spotting_padding` (`[pad_x, pad_y]` in original pixels, zero if absent).
+Map each x coordinate with `x / units * (width + 2 * pad_x) - pad_x`
+and clip to [0, width]. For y, use height and pad_y and clip to [0, height].
+For LOC, units is 1000 on both axes. For legacy rectangles, use the
+corresponding sent PNG dimension from `spotting_input_size` (`[width, height]`).
+For example, x = 420 on a 1680 px PNG maps to 127 px on a 1696 px original
+with 594 px of padding on each side. Missing, malformed or partial coordinates produce
+`spotting_invalid_coordinates` or `spotting_incomplete_coordinates`.
 
 `generation_truncated` means vLLM stopped at its token limit: the partial
 result is kept with HTTP 200, `target.field="result"` and
@@ -271,28 +304,44 @@ result, `<stem>` being the archive folder's filename without its extension) but 
 ## Diagnostics and readiness
 
 `ocr_check_health` forwards `status` (healthy/degraded), `mode`
-(ocr/archive_only), `vllm` (reachable/unreachable, or disabled in archive-only
-mode), `ocr_enabled`, `model`, `pipeline_version`, `version`, `storage`
+(ocr/archive_only), `vllm` (reachable/unreachable, or disabled in CPU or
+archive-only mode), `ocr_enabled`, `model`, `pipeline_version`, `version`, `storage`
 (status, last operation, timestamp) and `autotune` (`action`, plus when present
 `decisions`, `mode`, `objective`, `reason`, `warmup_seconds`,
 `measured_candidates`, `effective`), plus `mcp`: this MCP server's
 `input_roots` (where `file_path` may point; empty means base64 only),
-`max_file_bytes` and `max_request_body_bytes`. In OCR mode status follows the
-periodic vLLM poll; in archive-only mode it follows the archive bucket probe
+`max_file_bytes` and `max_request_body_bytes`. On one GPU status follows the
+periodic vLLM poll. For CPU, require `status=healthy`, `ocr_enabled=true`,
+`inference_backend=llama.cpp` and `backend_status=reachable`. A disabled
+vLLM alone does not identify an archive. Preserve `generation_truncated`
+and `generation_unverified` warnings when reporting incomplete results. For a GPU group, `autotune.action="per_worker"` means
+each worker calibrates independently. All selected workers must be ready
+together once. Until then `vllm=reachable` can coexist with `degraded`.
+Afterwards one ready worker keeps the group healthy. With none ready the
+status returns to `degraded`. In archive-only mode status follows the bucket probe
 (degraded until the first probe succeeds, or whenever it fails) and `autotune`
 reports `action="disabled"` with an archive-only reason.
-Both inference tools check it first and refuse the POST unless healthy, before
-the transfer and preprocessing; local source validation happens earlier. An
-archive-only API (`mode="archive_only"`, `ocr_enabled=false`) is refused at the
+
+`ocr_parse_document`, `ocr_recognize_image` and document input to
+`ocr_create_rag_chunks` check health before sending data for inference.
+They require `status="healthy"` and `ocr_enabled=true`. Local source
+validation happens earlier. An archive-only API (`mode="archive_only"`, `ocr_enabled=false`) is refused at the
 same preflight with a message naming the mode: no POST, nothing to wait for.
 The stack runs without vLLM and without a GPU because an operator started it
 with `--archive-only` / `-ArchiveOnly` or with `OCR_ARCHIVE_ONLY=true` in
 `.env`; OCR comes back only when it is started in OCR mode again (no flag, and
 that variable unset or false). Storage, RAG and Office tools are unaffected.
 
-`ocr_get_stats` returns floating-point gauges `queue_size` (acquired parse
-slots) and `active`; neither is a job list. `ocr://metrics` returns raw
-Prometheus text; a failed read is a protocol error. `ocr_requests_total` counts
+`ocr_get_stats` returns `queue_size` (acquired parse slots) and `active`
+(active requests). GPU groups also return `gpu_workers_total`,
+`gpu_workers_ready` and `gpu_workers_busy`. Compare ready with total to
+spot reduced capacity. Busy and ready counts can overlap. These snapshots
+cannot confirm a specific job's completion. The launcher selects devices,
+and the coordinator assigns a whole document to one worker. MCP never
+selects a GPU or requests the benchmark-only engine counters.
+
+`ocr://metrics` returns raw Prometheus text, including the corresponding
+`ocr_gpu_workers_*` gauges. A failed read is a protocol error. `ocr_requests_total` counts
 `/parse`, `/ocr`, `/chunk`, `/parse/chunks` and `/office/pdf` only, never the
 storage routes.
 
@@ -477,7 +526,7 @@ this tool only to show or keep the rendered PDF.
 | 413 pdf_pixel_limit | Lower `dpi` or omit it, or send fewer pages |
 | 400 image_too_large | Downscale the image |
 | 422 | Correct options and server limits |
-| 422 incomplete_ocr | Pass `max_pages`, accept truncation explicitly, or reparse failed pages |
+| 422 incomplete_ocr | Accept only a healthy page prefix explicitly. Review missing pages or incomplete generation before any new OCR request. |
 | 422 tokenizer_mismatch / missing_structured_blocks | Use the structured `/parse` JSON from this server |
 | 413 chunk_input_limit / chunk_output_limit / chunk_work_limit | Use a smaller document or REST |
 | 504 chunk_timeout | Retry deliberately with a smaller document |

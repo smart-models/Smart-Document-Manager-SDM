@@ -274,16 +274,12 @@ async def test_input_limit_does_not_allow_ocr_text_inside_framing_allowance():
         await runtime.close()
 
 
-LOCAL_CACHE = Path(".scratch/ocr-rag-implementation/tokenizer-cache")
-
-
-@pytest.mark.skipif(not LOCAL_CACHE.is_dir(), reason="local Paddle cache unavailable")
-async def test_real_paddle_worker_reproduces_the_normative_export():
+async def test_real_paddle_worker_reproduces_the_normative_export(paddle_cache_dir):
     from ocrserver.chunking.canonical import canonical_bytes
 
     runtime = ChunkRuntime(
         Settings(
-            hf_cache_dir=str(LOCAL_CACHE.resolve()),
+            hf_cache_dir=paddle_cache_dir,
             chunk_max_workers=1,
         )
     )

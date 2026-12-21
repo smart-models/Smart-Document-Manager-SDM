@@ -36,10 +36,13 @@ def inventory_errors(root: Path) -> list[str]:
     """Return stale, missing or mismatched dependency inventory diagnostics."""
     errors = []
     manifest = json.loads((root / "requirements/inventory.json").read_text("utf-8"))
-    if set(manifest) != {"app", "mcp", "vllm"}:
-        return ["Dependency inventories must cover app, mcp and upstream vllm"]
+    if set(manifest) != {"app", "mcp", "vllm", "cpu"}:
+        return ["Dependency inventories must cover app, cpu, mcp and upstream vllm"]
     project = tomllib.loads((root / "ocr-mcp-server/pyproject.toml").read_text("utf-8"))
     direct = {
+        "cpu": direct_pins(
+            (root / "requirements/api-cpu.txt").read_text("utf-8").splitlines()
+        ),
         "app": direct_pins(
             (root / "requirements/api.txt").read_text("utf-8").splitlines()
         ),
@@ -66,6 +69,16 @@ def inventory_errors(root: Path) -> list[str]:
         for package, version in direct.get(target, {}).items():
             if pins.get(package, (None, None))[1] != version:
                 errors.append(f"{name}: direct pin differs for {package}=={version}")
+        if target == "cpu":
+            if name != "cpu-py311-linux.txt":
+                errors.append("Unexpected CPU inventory filename")
+            for package in pins:
+                if package.startswith(("nvidia-", "cuda-", "cupy")) or package in (
+                    "paddlepaddle-gpu",
+                    "vllm",
+                    "onnxruntime-gpu",
+                ):
+                    errors.append(f"{name}: GPU package {package}")
         if target == "vllm":
             compose = (root / "compose.yml").read_text("utf-8")
             if f"${{OCR_VLLM_IMAGE:-{metadata['image']}}}" not in compose:

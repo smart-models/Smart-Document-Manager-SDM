@@ -12,14 +12,45 @@ import pytest
 from PIL import Image
 
 from ocrserver.config import Settings
+from ocrserver import layout_filter, quality
 from ocrserver.pipeline_backend import (
     PipelineBackend,
     image_to_png_bytes,
+    normalize_blocks,
+    rectify_for,
     to_bgr_ndarray,
 )
 
 
-def test_layout_threads_are_constructor_options_not_global_paddle_state(monkeypatch):
+@pytest.fixture
+def paddle_pipeline_module(monkeypatch):
+    """A stand-in for the PaddleX module layout_filter.install wraps."""
+    module = SimpleNamespace(filter_overlap_boxes=lambda res, mode: res)
+    monkeypatch.setitem(sys.modules, layout_filter.PADDLE_PIPELINE_MODULE, module)
+    return module
+
+
+def test_overlap_filter_is_wrapped_before_the_pipeline_is_built(
+    monkeypatch, paddle_pipeline_module
+):
+    wrapped_at_build = []
+
+    def create_pipeline(**kwargs):
+        installed = paddle_pipeline_module.filter_overlap_boxes
+        wrapped_at_build.append(hasattr(installed, "__wrapped__"))
+        return SimpleNamespace()
+
+    monkeypatch.setitem(sys.modules, "paddle", SimpleNamespace())
+    monkeypatch.setitem(
+        sys.modules, "paddleocr", SimpleNamespace(PaddleOCRVL=create_pipeline)
+    )
+    PipelineBackend(Settings(), "http://unused")._ensure_pipeline()
+    assert wrapped_at_build == [True]
+
+
+def test_layout_threads_are_constructor_options_not_global_paddle_state(
+    monkeypatch, paddle_pipeline_module
+):
     options = []
     pipelines = []
 
@@ -43,7 +74,9 @@ def test_layout_threads_are_constructor_options_not_global_paddle_state(monkeypa
     assert "cpu_threads" not in options[2]
 
 
-def test_layout_threads_from_settings_reach_pipeline_constructor(monkeypatch):
+def test_layout_threads_from_settings_reach_pipeline_constructor(
+    monkeypatch, paddle_pipeline_module
+):
     options = {}
 
     def create_pipeline(**kwargs):
@@ -57,6 +90,130 @@ def test_layout_threads_from_settings_reach_pipeline_constructor(monkeypatch):
     backend = PipelineBackend(Settings(layout_threads=3), "http://unused")
     backend._ensure_pipeline()
     assert options["cpu_threads"] == 3
+
+
+def test_pipeline_pins_version_and_geometry_defaults(
+    monkeypatch, paddle_pipeline_module
+):
+    """SDM fixes the 1.8 pipeline and every optional stage, whatever Paddle defaults.
+
+    Rectification is decided per call (use_layout_deform at predict time);
+    the constructor value only sets the inherited default, which stays off.
+    """
+    options = {}
+
+    def create_pipeline(**kwargs):
+        options.update(kwargs)
+        return SimpleNamespace()
+
+    monkeypatch.setitem(sys.modules, "paddle", SimpleNamespace())
+    monkeypatch.setitem(
+        sys.modules, "paddleocr", SimpleNamespace(PaddleOCRVL=create_pipeline)
+    )
+    PipelineBackend(Settings(), "http://unused")._ensure_pipeline()
+    assert options["pipeline_version"] == "v1.8"
+    for flag in (
+        "use_layout_deform",
+        "use_chart_recognition",
+        "use_seal_recognition",
+        "use_doc_unwarping",
+        "use_doc_orientation_classify",
+    ):
+        assert options[flag] is False, flag
+
+
+def test_quad_feeds_polygon_when_contour_is_missing():
+    quad = [[10, 20], [110, 30], [105, 80], [5, 70]]
+    [block] = normalize_blocks(
+        [
+            {
+                "block_label": "text",
+                "block_bbox": [5, 20, 110, 80],
+                "block_quad": quad,
+                "block_content": "a",
+            }
+        ]
+    )
+    assert block.polygon == quad
+    assert block.bbox == [5.0, 20.0, 110.0, 80.0]
+
+
+@pytest.mark.parametrize(
+    "bbox",
+    [[10, 20, 110, 30, 105, 80, 5, 70], [[10, 20], [110, 30], [105, 80], [5, 70]]],
+)
+def test_quad_bbox_becomes_its_rectangle_and_keeps_its_vertices(bbox):
+    [block] = normalize_blocks([{"block_label": "text", "block_bbox": bbox}])
+    assert block.bbox == [5.0, 20.0, 110.0, 80.0]
+    assert block.polygon == [[10.0, 20.0], [110.0, 30.0], [105.0, 80.0], [5.0, 70.0]]
+    assert quality.megapixels(block.bbox) > 0
+
+
+def test_specific_geometry_wins_over_bbox_vertices():
+    quad = [[11, 21], [111, 31], [106, 81], [6, 71]]
+    [block] = normalize_blocks(
+        [
+            {
+                "block_label": "text",
+                "block_bbox": [10, 20, 110, 30, 105, 80, 5, 70],
+                "block_quad": quad,
+            }
+        ]
+    )
+    assert block.polygon == quad
+
+
+def test_out_of_page_or_collinear_quad_keeps_its_coordinates_without_crashing():
+    outside = [[-12, -4], [2100, -4], [2100, 3000], [-12, 3000]]
+    collinear = [[0, 0], [10, 10], [20, 20], [30, 30]]
+    first, second = normalize_blocks(
+        [
+            {"block_label": "text", "block_quad": outside},
+            {"block_label": "text", "block_quad": collinear},
+        ]
+    )
+    assert first.polygon == outside
+    assert first.bbox == [-12.0, -4.0, 2100.0, 3000.0]
+    assert second.polygon == collinear
+    assert second.bbox == [0.0, 0.0, 30.0, 30.0]
+
+
+def test_contour_wins_over_quad():
+    contour = [[1, 2], [30, 2], [30, 40], [15, 45], [1, 40]]
+    [block] = normalize_blocks(
+        [
+            {
+                "block_label": "text",
+                "block_bbox": [1, 2, 30, 45],
+                "block_polygon_points": contour,
+                "block_quad": [[1, 2], [30, 2], [30, 45], [1, 45]],
+            }
+        ]
+    )
+    assert block.polygon == contour
+
+
+def test_block_content_and_markdown_drop_text_markers():
+    class Result:
+        markdown: ClassVar[dict] = {
+            "markdown_texts": "<|TEXT_START|>Totale 12,40<|TEXT_END|>",
+            "markdown_images": {},
+        }
+        json: ClassVar[dict] = {
+            "res": {
+                "parsing_res_list": [
+                    {
+                        "block_label": "text",
+                        "block_content": "<|TEXT_START|>Totale 12,40<|TEXT_END|>",
+                        "block_bbox": [1, 2, 30, 40],
+                    }
+                ]
+            }
+        }
+
+    page = PipelineBackend._extract_result(Result())
+    assert page["markdown"] == "Totale 12,40"
+    assert page["blocks"][0].content == "Totale 12,40"
 
 
 def test_extract_result_preserves_paddle_metadata_and_images():
@@ -345,6 +502,8 @@ async def test_timeout_during_initialization_does_not_start_inference(
 @pytest.mark.parametrize("cancel_request", [False, True])
 async def test_http_parse_retains_native_slot_and_pdf_images(cancel_request):
     import base64
+    import weakref
+    import gc
 
     import httpx
 
@@ -362,7 +521,7 @@ async def test_http_parse_retains_native_slot_and_pdf_images(cancel_request):
 
     class Backend(PipelineBackend):
         async def parse_document(self, images, *args, **kwargs):
-            captured.extend(images)
+            captured.extend(weakref.ref(image) for image in images)
             return await super().parse_document(images, *args, **kwargs)
 
     settings = Settings(request_timeout=2, page_timeout=0.2, parse_dpi=72)
@@ -390,13 +549,17 @@ async def test_http_parse_retains_native_slot_and_pdf_images(cancel_request):
                 assert response.status_code == 200
                 assert response.json()["pages"][0]["error"]
             assert sem.locked()
-            assert captured[0].getpixel((10, 10))
+            assert captured[0]() is not None
+            assert captured[0]().flags.owndata
+            assert captured[0]()[10, 10, 2] > 240
         finally:
             release.set()
             await backend.aclose(2)
         assert not sem.locked()
-        with pytest.raises(ValueError):
-            captured[0].getpixel((10, 10))
+        del request
+        await asyncio.sleep(0)
+        gc.collect()
+        assert captured[0]() is None
 
 
 @pytest.mark.asyncio
@@ -574,6 +737,187 @@ class RereadPipeline:
 
 def reread_backend(pipeline):
     return PipelineBackend(Settings(), "http://unused", _pipeline=pipeline)
+
+
+NOTE = "Cost of delivery within the city for 12 parcels is EUR 5.00 plus 1.00 tax"
+PRICE_ROWS = (
+    "<tr><td>Zone</td><td>Service</td><td>Price</td></tr>"
+    "<tr><td>City</td><td>Express</td><td>EUR 8.00</td></tr>"
+    "<tr><td>City</td><td>Standard</td><td>EUR 5.00</td></tr>"
+)
+PRICE_TABLE = f"<table>{PRICE_ROWS}</table>"
+NOTE_ROW = (
+    "<tr><td>Cost of delivery within the city for 12 parcels</td>"
+    "<td>is EUR 5.00</td><td>plus 1.00 tax</td></tr>"
+)
+WITH_NOTE = f"<table>{PRICE_ROWS}{NOTE_ROW}</table>"
+
+
+def overlapping_note(table=WITH_NOTE, note=NOTE, *, top=225):
+    return PaddlePage(
+        PaddleBlock("table", [30, 100, 1600, 245], table),
+        PaddleBlock("vision_footnote", [30, top, 1500, top + 45], note),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "last_row",
+    [
+        NOTE_ROW,
+        NOTE_ROW.replace(
+            "Cost of delivery within the city", "Cst of dalivny wthin tbe cty"
+        ),
+    ],
+    ids=["complete", "partially-visible"],
+)
+async def test_overlapping_footnote_is_verified_on_small_table_before_replacement(
+    last_row,
+):
+    original = WITH_NOTE.replace(NOTE_ROW, last_row)
+    pipeline = RereadPipeline([overlapping_note(original)], second=PRICE_TABLE)
+    backend = reread_backend(pipeline)
+    try:
+        [page] = await backend.parse_document(
+            [PAGE], 16, 120, 600, dpi=250, reread=True
+        )
+    finally:
+        await backend.aclose(1)
+    assert [b.content for b in page["blocks"]] == [PRICE_TABLE, NOTE]
+    assert page["markdown"] == PRICE_TABLE + "\n\n" + NOTE
+    [suspect] = page["quality"]["suspects"]
+    assert suspect["reason"] == "footnote_overlap"
+    assert suspect["reread"] == "kept"
+    assert len(pipeline.rereads) == 1
+    assert "min_pixels" not in pipeline.rereads[0][1]
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        overlapping_note(top=245),
+        overlapping_note(note=NOTE.replace("5.00", "6.00")),
+        overlapping_note(note="Another delivery of 12 parcels for 5.00 and 1.00"),
+        overlapping_note(table=WITH_NOTE.replace("<td>", '<td colspan="2">', 1)),
+        overlapping_note(table=PRICE_TABLE),
+    ],
+)
+def test_distinct_footnote_or_non_plain_grid_is_not_suspect(page):
+    result = PipelineBackend._extract_result(page, dpi=250)
+    assert not result["quality"]["suspects"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "second,enabled,expected",
+    [
+        (PRICE_TABLE.replace("5.00", "6.00"), True, "rejected"),
+        (PRICE_TABLE.replace("Express", "Regular"), True, "rejected"),
+        (PRICE_TABLE.replace("<td>", '<td rowspan="2">', 1), True, "rejected"),
+        (WITH_NOTE, True, "rejected"),
+        (RuntimeError("unavailable"), True, "skipped"),
+        (PRICE_TABLE, False, "off"),
+    ],
+)
+async def test_unconfirmed_overlap_preserves_the_original(second, enabled, expected):
+    pipeline = RereadPipeline([overlapping_note()], second=second)
+    backend = reread_backend(pipeline)
+    try:
+        [page] = await backend.parse_document(
+            [PAGE], 4, 120, 600, dpi=250, reread=enabled
+        )
+    finally:
+        await backend.aclose(1)
+    assert [b.content for b in page["blocks"]] == [WITH_NOTE, NOTE]
+    assert page["markdown"] == WITH_NOTE + "\n\n" + NOTE
+    assert page["quality"]["suspects"][0]["reread"] == expected
+    assert len(pipeline.rereads) == int(enabled)
+
+
+@pytest.fixture
+def form_readings():
+    stub = "<table><tr><td>1</td><td>Tax due . .</td></tr></table>"
+    incomplete = (
+        "<table>"
+        + "".join(
+            f"<tr><td>{n}</td><td>Year&#x27;s tax</td><td>{n}</td></tr>"
+            for n in range(1, 17)
+        )
+        + "<tr><td>17</td><td>Refund or credit</td><td></td></tr></table>"
+    )
+    complete = (
+        incomplete.replace("</tr>", "<td></td></tr>")
+        .replace("Refund or credit", "☐ Refund or ☐ credit")
+        .replace("&#x27;", "’")
+    )
+
+    return stub, incomplete, complete
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["complete", "failed", "changed"])
+async def test_cut_numbered_form_recovers_blank_column_and_checkboxes(
+    form_readings, outcome
+):
+    """A fluent reread can omit both the input column and the controls."""
+    stub, incomplete, complete = form_readings
+    verification = {
+        "complete": complete,
+        "failed": RuntimeError("unavailable"),
+        "changed": complete.replace("17", "18"),
+    }[outcome]
+
+    class FormPipeline(RereadPipeline):
+        def predict(self, crop, **kwargs):
+            self.second = {2_007_040: incomplete, 1_003_520: verification}[
+                kwargs["max_pixels"]
+            ]
+            return super().predict(crop, **kwargs)
+
+    pipeline = FormPipeline([table_page(stub, bbox=(0, 0, 1500, 1500))])
+    backend = reread_backend(pipeline)
+    [page] = await backend.parse_document([PAGE], 16, 120, 600, dpi=250, reread=True)
+    await backend.aclose(1)
+
+    expected = complete if outcome == "complete" else incomplete
+    assert page["blocks"][1].content == expected
+    assert expected in page["markdown"]
+    assert page["quality"]["suspects"][0]["reread"] == "kept"
+    assert [opts["max_pixels"] for _, opts in pipeline.rereads] == [
+        2_007_040,
+        1_003_520,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_form_verification_deadline_preserves_accepted_reread_and_order(
+    monkeypatch, form_readings
+):
+    from ocrserver import pipeline_backend
+
+    monkeypatch.setattr(pipeline_backend, "REREAD_SECONDS", 0.4)
+    stub, incomplete, complete = form_readings
+    finished = threading.Event()
+
+    class SlowVerification(RereadPipeline):
+        def predict(self, crop, **kwargs):
+            if self.rereads:
+                finished.wait(2)
+                self.second = complete
+            return super().predict(crop, **kwargs)
+
+    pipeline = SlowVerification([table_page(stub), text_page("next")], incomplete)
+    backend = reread_backend(pipeline)
+    try:
+        pages = await backend.parse_document([PAGE] * 2, 16, 0.6, 1.2, reread=True)
+    finally:
+        finished.set()
+        await backend.aclose(3)
+
+    assert len(pipeline.rereads) == 2
+    assert pages[0]["blocks"][1].content == incomplete
+    assert pages[0]["quality"]["suspects"][0]["reread"] == "kept"
+    assert pages[1]["markdown"] == "next"
 
 
 def test_extract_result_reports_layout_score_and_suspect_blocks():
@@ -935,3 +1279,224 @@ async def test_departed_caller_gets_no_second_reading():
 
     await backend.aclose(5)
     assert pipeline.rereads == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "dpi", "expected"),
+    [
+        ("auto", None, True),
+        ("auto", 250, False),
+        ("on", 250, True),
+        ("on", None, True),
+        ("off", None, False),
+        ("off", 250, False),
+    ],
+)
+def test_rectify_policy(mode, dpi, expected):
+    assert rectify_for(mode, dpi) is expected
+
+
+class RecordingPipeline:
+    """Record the keyword arguments of every Paddle predict call."""
+
+    def __init__(self):
+        self.kwargs = []
+
+    def predict_iter(self, arrays, **kwargs):
+        self.kwargs.append(kwargs)
+        for _ in arrays:
+            yield SimpleNamespace(markdown="page", json={})
+
+    def predict(self, array, **kwargs):
+        self.kwargs.append(kwargs)
+        return [SimpleNamespace(markdown="page", json={})]
+
+
+@pytest.mark.parametrize(("dpi", "expected"), [(None, True), (250, False)])
+async def test_parse_document_passes_the_policy_to_paddle(dpi, expected):
+    pipeline = RecordingPipeline()
+    backend = PipelineBackend(
+        Settings(layout_rectify="auto"), "http://unused", _pipeline=pipeline
+    )
+    image = np.zeros((4, 4, 3), dtype=np.uint8)
+    await backend.parse_document([image], 1, 5, 10, dpi=dpi)
+    assert pipeline.kwargs[0]["use_layout_deform"] is expected
+    await backend.aclose(1)
+
+
+async def test_parse_page_applies_the_image_policy():
+    pipeline = RecordingPipeline()
+    backend = PipelineBackend(
+        Settings(layout_rectify="auto"), "http://unused", _pipeline=pipeline
+    )
+    await backend.parse_page(np.zeros((4, 4, 3), dtype=np.uint8), 1, 5)
+    assert pipeline.kwargs[0]["use_layout_deform"] is True
+    await backend.aclose(1)
+
+
+def _geometry_result(model_settings=None, warp_params=None, blocks=()):
+    """A fake PaddleX page result carrying rectification metadata."""
+    layout = {"boxes": []}
+    if warp_params is not None:
+        layout["warp_params"] = warp_params
+    res = {"parsing_res_list": list(blocks), "layout_det_res": layout}
+    if model_settings is not None:
+        res["model_settings"] = model_settings
+    return SimpleNamespace(markdown="", json={"res": res})
+
+
+def test_geometry_reports_requested_flag_and_five_warp_params():
+    page = PipelineBackend._extract_result(
+        _geometry_result({"use_layout_deform": True}, [3.5, 0.97, 0.4, 0.01, 0.0])
+    )
+    assert page["geometry"] == {
+        "rectify_requested": True,
+        "warp_params": [3.5, 0.97, 0.4, 0.01, 0.0],
+    }
+
+
+def test_non_finite_warp_params_become_null_and_json_stays_valid():
+    import json
+    import math
+
+    page = PipelineBackend._extract_result(
+        _geometry_result(
+            {"use_layout_deform": True}, [math.nan, 0.95, math.inf, 0.0, -math.inf]
+        )
+    )
+    assert page["geometry"]["warp_params"] == [None, 0.95, None, 0.0, None]
+    json.dumps(page["geometry"], allow_nan=False)
+
+
+def test_quarter_turn_page_keeps_bbox_and_polygon_in_received_coordinates():
+    quad = [[100, 50], [400, 50], [400, 900], [100, 900]]
+    page = PipelineBackend._extract_result(
+        _geometry_result(
+            {"use_layout_deform": True},
+            [90.0, 0.95, 0.0, 0.0, 0.0],
+            [
+                {
+                    "block_label": "text",
+                    "block_bbox": [100, 50, 400, 900],
+                    "block_quad": quad,
+                }
+            ],
+        )
+    )
+    assert page["blocks"][0].bbox == [100.0, 50.0, 400.0, 900.0]
+    assert page["blocks"][0].polygon == quad
+
+
+def test_geometry_absent_when_paddle_reports_nothing():
+    assert PipelineBackend._extract_result(_geometry_result())["geometry"] is None
+
+
+def test_geometry_without_warp_params_keeps_the_request_flag():
+    page = PipelineBackend._extract_result(
+        _geometry_result({"use_layout_deform": False})
+    )
+    assert page["geometry"] == {"rectify_requested": False, "warp_params": None}
+
+
+# A 500 x 500 table (0.25 megapixels, the smallest judged) needs 125 characters
+# to pass the density rule. The first reading ends in a cut dot leader.
+CUT_FIRST = "<table><tr><td>" + "a" * 86 + " . .</td></tr></table>"
+SHORT_SECOND = "<table><tr><td>" + "b" * 72 + "</td></tr></table>"
+MARKED = "<|TEXT_START|>{}<|TEXT_END|>"
+
+
+@pytest.mark.asyncio
+async def test_second_look_judges_the_reading_without_text_markers():
+    """Markers must not make a shorter, sparser second reading win (audit 07:05)."""
+    assert (len(CUT_FIRST), len(SHORT_SECOND)) == (123, 105)
+    pipeline = RereadPipeline(
+        [table_page(CUT_FIRST, bbox=(100, 200, 600, 700))],
+        second=MARKED.format(SHORT_SECOND),
+    )
+    backend = reread_backend(pipeline)
+
+    [page] = await backend.parse_document([PAGE], 1, 120, 600, reread=True)
+
+    assert [s["reread"] for s in page["quality"]["suspects"]] == ["rejected"]
+    assert page["blocks"][1].content == CUT_FIRST
+    await backend.aclose(1)
+
+
+@pytest.mark.asyncio
+async def test_kept_second_reading_is_stored_without_text_markers():
+    pipeline = RereadPipeline([table_page(STUB)], second=MARKED.format(FULL))
+    backend = reread_backend(pipeline)
+
+    [page] = await backend.parse_document([PAGE], 1, 120, 600, reread=True)
+
+    assert [s["reread"] for s in page["quality"]["suspects"]] == ["kept"]
+    assert page["blocks"][1].content == FULL
+    await backend.aclose(1)
+
+
+@pytest.mark.asyncio
+async def test_second_look_reads_the_region_returned_by_region_crop(monkeypatch):
+    """The second reading reuses the first reading's crop geometry (page_geometry)."""
+    calls = []
+    region = np.full((37, 53, 3), 255, dtype=np.uint8)
+
+    def fake_region_crop(page, block, geometry):
+        calls.append((page.shape, block.type, geometry))
+        return region
+
+    monkeypatch.setattr("ocrserver.pipeline_backend.region_crop", fake_region_crop)
+    pipeline = RereadPipeline([table_page(STUB)])
+    backend = reread_backend(pipeline)
+
+    await backend.parse_document([PAGE], 1, 120, 600, reread=True)
+
+    assert [(block_type, geometry) for _, block_type, geometry in calls] == [
+        ("table", None)
+    ]
+    ((shape, _options),) = pipeline.rereads
+    assert shape == (37, 53, 3)
+    await backend.aclose(1)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_crop_of_one_block_leaves_the_page_other_rereads(monkeypatch):
+    calls = []
+
+    def fail_first(page, block, geometry):
+        calls.append(tuple(block.bbox))
+        if len(calls) == 1:
+            raise RuntimeError("degenerate quad")
+        return np.full((37, 53, 3), 255, dtype=np.uint8)
+
+    monkeypatch.setattr("ocrserver.pipeline_backend.region_crop", fail_first)
+    page = PaddlePage(
+        PaddleBlock("table", [100, 200, 1100, 1200], STUB),
+        PaddleBlock("table", [100, 1300, 1100, 2100], STUB),
+    )
+    pipeline = RereadPipeline([page])
+    backend = reread_backend(pipeline)
+
+    [result] = await backend.parse_document([PAGE], 1, 120, 600, reread=True)
+
+    assert len(calls) == 2
+    assert len(pipeline.rereads) == 1
+    # "skipped": the reading failed (quality docstring), the first one stays.
+    assert [s["reread"] for s in result["quality"]["suspects"]] == ["skipped", "kept"]
+    assert result["blocks"][1].content == FULL
+    await backend.aclose(1)
+
+
+def test_skip_png(monkeypatch):
+    from types import SimpleNamespace
+    import ocrserver.pipeline_backend as backend
+
+    def unexpected(image):
+        raise AssertionError("PNG encoding was not requested")
+
+    monkeypatch.setattr(backend, "image_to_png_bytes", unexpected)
+    res = SimpleNamespace(
+        markdown={"markdown_texts": "abc", "markdown_images": {"a": object()}},
+        json={},
+    )
+    page = backend.PipelineBackend._extract_result(res, encode_images=False)
+    assert page["images"] == [] and page["markdown"] == "abc"

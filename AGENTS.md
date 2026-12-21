@@ -44,7 +44,7 @@ Client / Console ─────────────────────
 |---|---|
 | `ocr_server.py` / `ocrserver/` | The FastAPI application clients and the browser console talk to. Owns `/parse`, `/parse/progress/{id}`, `/ocr`, `/chunk`, `/parse/chunks`, `/office/pdf`, `/storage/*`, `/health`, `/stats`, `/metrics`, auth, rate limiting, backpressure, PaddleOCR layout + VL orchestration, deterministic RAG chunking, Office-to-PDF conversion via headless LibreOffice, and S3 archive browsing/retention. |
 | `autotune_entrypoint.py` / `ocrserver/autotune/` | Pre-start hardware fingerprinter and calibration runner for `ocr-api`. Probes GPU tier and runtime capacity, persists the hardware profile, and launches Uvicorn. |
-| `vllm/` / `Dockerfile.vllm` | `stage1_entrypoint.py` builds the vLLM model-server command for `PaddleOCR-VL-1.6` (served as `PaddleOCR-VL-0.9B`); `Dockerfile.vllm` pins the upstream `vllm/vllm-openai` digest and applies security package remediation. |
+| `vllm/` / `Dockerfile.vllm` | `stage1_entrypoint.py` builds the vLLM model-server command for `PaddleOCR-VL-1.8` (served as `PaddleOCR-VL-0.9B`); `Dockerfile.vllm` pins the upstream `vllm/vllm-openai` digest and applies security package remediation. |
 | `ocr-mcp-server/` | **Optional** MCP server (`ocr_mcp/`) exposing the OCR API as 14 tools, 11 resources (`ocr://metrics`, 4 `docs://ocr/*` skill references, 6 `docs://guide/*` HTML field guides) and 3 workflow prompts (`ocr_extract_document`, `ocr_diagnose`, `ocr_prepare_rag`). Built as the `ocr-mcp` target of the root `Dockerfile`; packaged via `ocr-mcp-server/pyproject.toml`. |
 | `ocr-skill/` | Two client-side agent skills: `smart-document-manager` (drives the `ocr_*` MCP tools) and `smart-document-reader` (interprets `/parse` JSON or its stored archive — blocks, reading order, tables, captions and provenance — without re-running OCR). Prompt-side documentation only — no runtime role. MIT-licensed (a `LICENSE.txt` in each skill directory), unlike the rest of the repository. |
 | `guide/` | Six standalone offline HTML field guides — `getting-started`, `cli`, `environment`, `architecture`, `document-pipeline`, `rag-chunking` — plus `FONT-LICENSES.txt`, `README.md`, and `guide/tests/`. Each page embeds its own CSS, classic JS and WOFF2 fonts, so it opens over `file://` with no server, build step or network. **Copied verbatim into the MCP server — see [Copied documents](#copied-documents).** |
@@ -52,7 +52,7 @@ Client / Console ─────────────────────
 | `storage/` | Configuration templates and initialization logic for the optional `storage` Compose profile (SeaweedFS S3 archive + nginx `storage-gateway` + one-shot `storage-init`). |
 | `calibration/` | Deterministic calibration fixtures, synthetic generators, and `ground_truth.json` used by startup autotuning and quality regression tests. |
 | `benchmark.py` / `benchmarks/` | Host-side OmniDocBench / Real5 evaluation harness, dataset split manifests, and vendored evaluator configs. |
-| `scripts/` | What the launchers, operators and CI call: the shared planner `stack_core.py`; preflight verifiers `verify_token_config.py` and `verify_compose_security.py`; `configure_storage.py` and the archive migration `split_archive_markdown.py`; dependency/SBOM/audit gates (`verify_dependencies.py`, `verify_dependency_inventory.py`, `security_constraints.py`, `render_dependency_audit_issue.py`, `release_evidence.py`); offline wheel/asset verifiers (`verify_frontend_assets.py`, `verify_mcp_wheel.py`, `verify_model_alignment.py`); and opt-in live verifiers (`verify_api_live.py`, `verify_autotune_live.py`, `verify_mcp_live.py`, `verify_storage_live.py`, `verify_rag_smoke.py`, `verify_rag_real_corpus.py`). |
+| `scripts/` | What the launchers, operators and CI call: the shared planner `stack_core.py`; preflight verifiers `verify_token_config.py` and `verify_compose_security.py`; `configure_storage.py` and the archive migration `split_archive_markdown.py`; dependency/SBOM/audit gates (`verify_dependencies.py`, `verify_dependency_inventory.py`, `security_constraints.py`, `render_dependency_audit_issue.py`, `release_evidence.py`); offline wheel/asset verifiers (`verify_frontend_assets.py`, `verify_mcp_wheel.py`, `verify_model_alignment.py`); and opt-in live verifiers (`verify_api_live.py`, `verify_autotune_live.py`, `verify_mcp_live.py`, `verify_storage_live.py`, `verify_rag_smoke.py`, `verify_rag_real_corpus.py`) and the fixture builder of the live RAG suite (`prepare_rag_live_fixture.py`). |
 | `stack.ps1` / `stack.sh` | **At the repository root.** The supported cross-platform entry points to verify, build, start, inspect, and stop the stack. |
 | `requirements/` | Direct dependency manifests (`api.txt`, `test.txt`, `benchmark.txt`, `dev.txt`, `ci.txt`, `vllm-security.txt`), `security-constraints.txt`, `audit-triage.json`, `inventory.json`, and captured Linux image package inventories under `locks/`. [`requirements/README.md`](requirements/README.md) is its reference. |
 | `.github/` | Three workflows (`workflows/ci.yml`, `workflows/dependency-audit.yml`, `workflows/release-check.yml`), `dependabot.yml`, the pull request template `PULL_REQUEST_TEMPLATE.md`, [`.github/AGENTS.md`](.github/AGENTS.md), and [`.github/RELEASE_CHECKLIST.md`](.github/RELEASE_CHECKLIST.md). |
@@ -203,6 +203,7 @@ applicable) and are **never** part of an offline pass:
 - `python scripts/verify_mcp_live.py`
 - `python scripts/verify_storage_live.py`
 - `python scripts/verify_rag_smoke.py` / `python scripts/verify_rag_real_corpus.py`
+- `python scripts/prepare_rag_live_fixture.py build|clean` (fixture of `rag-repair-live`, see [`frontend/README.md`](frontend/README.md))
 
 ### Full verification pass
 
@@ -240,6 +241,13 @@ python scripts/verify_mcp_wheel.py
 
 `Invoke-ScriptAnalyzer` signals findings by **printing** them rather than
 setting a non-zero exit code; assert that its output list is empty.
+
+## Experimental CPU integration
+
+Use `compose.cpu.yml` through the launchers. Keep the CPU server private,
+verify the pinned layout, tokenizer and projector, and run CPU contract tests
+with storage enabled and disabled. A successful smoke test does not qualify
+an engine. Preserve the GPU default and retain volumes during rollback.
 
 ## Architecture notes
 
@@ -281,9 +289,11 @@ setting a non-zero exit code; assert that its output list is empty.
   refuse at the preflight without a POST (`tests/test_archive_only.py`,
   `tests/test_mcp_archive_only.py`).
 - **Document vs element pipelines:** `/parse` and `/parse/chunks` run the
-  PP-DocLayoutV3 + PaddleOCR-VL document pipeline (`pipeline_backend.py`) with
+  PP-DocLayoutV4 + PaddleOCR-VL document pipeline (`pipeline_backend.py`) with
   bounded queue admission (`MAX_QUEUE_SIZE`) and PDF rasterization limits
-  (`MAX_PAGES`, `PDF_MAX_PAGE_PIXELS`, `PARSE_DPI`).
+  (`MAX_PAGES`, `PDF_MAX_PAGE_PIXELS`, `PARSE_DPI`). `OCR_LAYOUT_RECTIFY`
+  (`auto|on|off`) requests page rectification per call; block coordinates stay
+  in the received page's pixels and each page reports `geometry`.
   `/ocr` runs single-image element tasks (`ocr`, `table`, `formula`, `chart`,
   `spotting`, `seal` in `element_ocr.py`) bounded by `ELEMENT_MAX_SLOTS` and
   `ELEMENT_MEMORY_BYTES`.
@@ -293,7 +303,7 @@ setting a non-zero exit code; assert that its output list is empty.
   with timeout and output size guards before handing the PDF to `/parse` or
   returning it from `/office/pdf`.
 - **RAG chunking (`ocrserver/chunking/`, `rag_*.py`, `json_rag.py`):**
-  distinguishes **OCR blocks** (layout regions with PP-DocLayoutV3 tags and
+  distinguishes **OCR blocks** (layout regions with PP-DocLayoutV4 tags and
   bounding boxes), **document sections** (heading-delimited spans across
   blocks/pages), and **RAG chunks** (retrieval units with exact Paddle
   tokenizer counts from `token_count.py` and full provenance). Protected blocks
@@ -311,7 +321,8 @@ setting a non-zero exit code; assert that its output list is empty.
   profile.
 - `vllm/stage1_entrypoint.py` selects GPU tier parameters (`ocrserver/autotune/tiers.py`)
   and launches the OpenAI-compatible vLLM server for the pinned revision
-  `DEFAULT_MODEL_REVISION` (`c5630abae1d940eafe0697512a0325494b02ab42`).
+  `DEFAULT_MODEL_REVISION` (`104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5`), defined with
+  `DEFAULT_MODEL_REPO` in `ocrserver/autotune/tiers.py`.
 - `ocrserver/vllm_client.py` wraps upstream calls with a circuit breaker so
   repeated vLLM connection failures fail fast (`503 backend_unavailable`)
   while `_poll_vllm` updates the `VLLM_UP` Prometheus gauge.

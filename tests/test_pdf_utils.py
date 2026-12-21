@@ -210,3 +210,19 @@ def test_pixel_budget_rejects_before_rendering(monkeypatch):
     with pytest.raises(pdf_utils.PdfTooLargeError):
         pdf_utils.rasterize_pdf(b"pdf", dpi=72, max_page_pixels=3)
     assert events == ["forms.init", "page0.close", "document.close"]
+
+
+def test_bgr_matches_pil_after_bitmap_close():
+    from pathlib import Path
+    import numpy as np
+    from ocrserver import pdf_utils
+    from ocrserver.pipeline_backend import to_bgr_ndarray
+
+    data = Path("tests/fixtures/acroform.pdf").read_bytes()
+    old = pdf_utils.render_pages(data, 250, range(1))
+    try:
+        actual = pdf_utils.render_pages_bgr(data, 250, range(1))[0]
+        assert actual.flags.owndata and actual.flags.c_contiguous
+        np.testing.assert_array_equal(actual, to_bgr_ndarray(old[0]))
+    finally:
+        old[0].close()

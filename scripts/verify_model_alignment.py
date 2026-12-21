@@ -20,7 +20,7 @@ import httpx
 from dotenv import dotenv_values
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = "PaddlePaddle/PaddleOCR-VL-1.6"
+MODEL = "PaddlePaddle/PaddleOCR-VL-1.8"
 TEXT_LINES = (
     "The quick brown fox",
     "jumps over the lazy dog.",

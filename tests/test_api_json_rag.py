@@ -3,6 +3,7 @@
 import base64
 
 import httpx
+import pytest
 
 import ocr_server
 from ocr_server import create_app
@@ -25,6 +26,7 @@ class BlockPipeline(FakePipeline):
         timeout,
         *,
         close_images=False,
+        encode_images=True,
         dpi=None,
         reread=False,
     ):
@@ -37,6 +39,65 @@ class BlockPipeline(FakePipeline):
                 Block(type="number", bbox=[0, 90, 10, 100], content="1", order=None),
             ]
         return pages
+
+
+class GenerationPipeline(BlockPipeline):
+    """Keep useful text alongside one incomplete reading or a layout warning."""
+
+    def __init__(self, reason):
+        super().__init__()
+        self.reason = reason
+
+    async def parse_document(self, *args, **kwargs):
+        pages = await super().parse_document(*args, **kwargs)
+        quality = {"layout_score": 0.2}
+        if self.reason:
+            quality["generations"] = [
+                {"finish_reason": self.reason, "stage": "form_check", "block_id": 1}
+            ]
+        pages[-1]["quality"] = quality
+        return pages
+
+
+@pytest.mark.parametrize("reason", ["skipped", "length", None])
+async def test_partial_export_is_not_an_intact_document(reason):
+    application = create_app(Settings(), GenerationPipeline(reason), FakeRecognizer())
+    response = await post(application, files=upload(), data={"json_rag": "true"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["pages"][0]["blocks"][0]["content"].strip() == "Hello"
+    codes = [warning["code"] for warning in body["warnings"]]
+    assert "layout_low_confidence" in codes
+    if reason:
+        assert body["json_rag"] is None
+        assert "json_rag_incomplete_ocr" in codes
+    else:
+        assert body["json_rag"]["chunks"][0]["text"] == "Hello"
+        assert "json_rag_incomplete_ocr" not in codes
+
+
+@pytest.mark.parametrize("prefix", [True, False])
+async def test_page_recovery_export_marks_partial(monkeypatch, prefix):
+    from test_parse_blocks import parse_pdf, use_engine_doubles
+
+    use_engine_doubles(monkeypatch)
+
+    class Recovery(BlockPipeline):
+        async def parse_document(self, *args, **kwargs):
+            pages = await super().parse_document(*args, **kwargs)
+            if not prefix:
+                pages[-1] = {"error": "failed"}
+            return pages
+
+    application = create_app(Settings(), Recovery(), FakeRecognizer())
+    response = await parse_pdf(
+        application, 2, max_pages="1" if prefix else "2", json_rag="true"
+    )
+    assert response.status_code == 200
+    rag = response.json()["json_rag"]
+    assert rag["chunks"][0]["text"] == "Hello"
+    assert rag["metadata"]["failed_pages"] == ([] if prefix else [2])
+    assert rag["metadata"]["partial_ocr"] is True
 
 
 def app():

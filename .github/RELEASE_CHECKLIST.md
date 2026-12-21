@@ -91,7 +91,10 @@ the relevant check BLOCKED; never substitute a mock or an old run silently.
    digest-pinned base in `Dockerfile.vllm`), `ocr-api` and `ocr-mcp` (from the
    root multi-target `Dockerfile`). Confirm that installed distributions match
    `requirements/locks/*.txt` and `requirements/inventory.json`. Save image IDs,
-   base digests and build outcomes in `05-image-digests.txt`.
+   base digests and build outcomes in `05-image-digests.txt`. Run the PaddleX
+   internals tests inside the built `ocr-api` image
+   ([recipe](../requirements/README.md#recipes)); they skip in CI. Save the
+   output as `05-paddlex-internals.log`.
 
 6. **Require the offline, wheel and guide checks.** Use the current
    [CI workflow](workflows/ci.yml) and
@@ -110,6 +113,11 @@ the relevant check BLOCKED; never substitute a mock or an old run silently.
    enabled/disabled (`--mcp` / `--no-mcp`) and frontend enabled/disabled
    (`--frontend` / `--no-frontend`). Save sanitized plans and results in
    `07-compose/`.
+
+   For CPU release, capture the Linux API inventory and SBOM and audit the
+   native server, base packages and model licences. Require equivalent GPU
+   results and a one-hour mixed run on a host without NVIDIA. Preserve the
+   test matrix and previous launch state.
 
 8. **Verify GPU startup, calibration and API live behaviour.** Start the stack
    on representative NVIDIA hardware through `stack.ps1` / `stack.sh` with

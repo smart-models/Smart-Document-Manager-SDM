@@ -5,11 +5,15 @@ from __future__ import annotations
 import io
 import math
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
+import numpy as np
 import pypdfium2 as pdfium
+import pypdfium2.raw as pdfium_c
 from PIL import Image
+
+from ocrserver.element_ocr import upright_rgb
 
 _PDFIUM_LOCK = threading.RLock()
 _ASCII_WHITESPACE = b" \t\n\r\v\f"
@@ -74,17 +78,36 @@ def _iter_page_pixels(doc: pdfium.PdfDocument, count: int, dpi: int) -> Iterator
         yield page_pixels(width, height, dpi)
 
 
+def _bitmap_bgr(bitmap) -> np.ndarray:
+    if bitmap.format == pdfium_c.FPDFBitmap_BGR and not bitmap.rev_byteorder:
+        return bitmap.to_numpy().copy(order="C")
+    with bitmap.to_pil() as pil:
+        rgb = upright_rgb(pil)
+        try:
+            return np.asarray(rgb, dtype=np.uint8)[:, :, ::-1].copy(order="C")
+        finally:
+            rgb.close()
+
+
 def _render_into(
-    doc: pdfium.PdfDocument, pages: range, dpi: int, images: list[Image.Image]
+    doc: pdfium.PdfDocument,
+    pages: range,
+    dpi: int,
+    images: list,
+    convert: Callable | None = None,
 ) -> None:
-    """Append one PIL image per page index to `images` (owned by the caller)."""
+    """Copy pixels while the bitmap is alive and always release native handles."""
     scale = dpi / 72.0
     for i in pages:
         page = doc[i]
         try:
             bitmap = page.render(scale=scale)
             try:
-                images.append(bitmap.to_pil().copy())
+                if convert:
+                    images.append(convert(bitmap))
+                else:
+                    with bitmap.to_pil() as pil:
+                        images.append(pil.copy())
             finally:
                 bitmap.close()
         finally:
@@ -150,6 +173,34 @@ def render_pages(data: bytes, dpi: int, pages: range) -> list[Image.Image]:
         doc.init_forms()
         _render_into(doc, pages, dpi, images)
     return images
+
+
+def render_pages_bgr(data: bytes, dpi: int, pages: range) -> list[np.ndarray]:
+    """Render a preflighted block to owned, contiguous BGR arrays."""
+    arrays = []
+    with _document(data, []) as doc:
+        doc.init_forms()
+        _render_into(doc, pages, dpi, arrays, _bitmap_bgr)
+    return arrays
+
+
+def rasterize_pdf_bgr(
+    data: bytes,
+    dpi: int = 250,
+    max_pages: int | None = None,
+    *,
+    max_page_pixels: int = 25_000_000,
+) -> list[np.ndarray]:
+    """Check all calibration pages before allocating any raster."""
+    arrays = []
+    with _document(data, []) as doc:
+        doc.init_forms()
+        count = len(doc) if max_pages is None else min(len(doc), max_pages)
+        for pixels in _iter_page_pixels(doc, count, dpi):
+            if pixels > max_page_pixels:
+                raise PdfTooLargeError("PDF rasterization exceeds pixel budget")
+        _render_into(doc, range(count), dpi, arrays, _bitmap_bgr)
+    return arrays
 
 
 def rasterize_pdf(

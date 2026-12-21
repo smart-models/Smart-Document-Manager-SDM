@@ -14,8 +14,8 @@ from ocrserver.config import Settings, load_settings
 from ocrserver.schemas import Block
 from ocrserver.token_count import ContentTokenCounter, resolve_tokenizer_path
 
-COMMIT = "c5630abae1d940eafe0697512a0325494b02ab42"
-MODEL_DIR = "models--PaddlePaddle--PaddleOCR-VL-1.6"
+COMMIT = "104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5"
+MODEL_DIR = "models--PaddlePaddle--PaddleOCR-VL-1.8"
 
 
 class WordTokenizer:
@@ -92,7 +92,7 @@ def test_annotate_counts_content_and_caches_tokenizer(tmp_path):
     ]
     usage = counter.annotate(blocks)
     assert usage is not None
-    assert usage.tokenizer == f"PaddlePaddle/PaddleOCR-VL-1.6@{COMMIT}"
+    assert usage.tokenizer == f"PaddlePaddle/PaddleOCR-VL-1.8@{COMMIT}"
     assert (usage.content_tokens, usage.blocks) == (2, 2)
     assert [block.content_tokens for block in blocks] == [2, 0]
     expected = tmp_path / "hub" / MODEL_DIR / "snapshots" / COMMIT / "tokenizer.json"
@@ -192,6 +192,7 @@ class TokenPipeline:
         timeout,
         *,
         close_images=False,
+        encode_images=True,
         dpi=None,
         reread=False,
     ):
@@ -233,7 +234,7 @@ async def test_parse_reports_content_token_usage(tmp_path):
     assert response.status_code == 200
     body = response.json()
     assert body["usage"] == {
-        "tokenizer": f"PaddlePaddle/PaddleOCR-VL-1.6@{COMMIT}",
+        "tokenizer": f"PaddlePaddle/PaddleOCR-VL-1.8@{COMMIT}",
         "content_tokens": 2,
         "blocks": 2,
     }
@@ -253,3 +254,45 @@ async def test_parse_usage_is_null_when_counting_disabled():
     body = response.json()
     assert body["usage"] is None
     assert body["pages"][0]["blocks"] == []
+
+
+OLD_COMMIT = "c5630abae1d940eafe0697512a0325494b02ab42"
+OLD_DIR = "models--PaddlePaddle--PaddleOCR-VL-1.6"
+
+
+def make_old_cache(root: Path, content: str = "{}") -> Path:
+    """A cache holding only the 1.6 snapshot (an upgraded host before any 1.8 start)."""
+    directory = root / "hub" / OLD_DIR / "snapshots" / OLD_COMMIT
+    directory.mkdir(parents=True)
+    path = directory / "tokenizer.json"
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def known_table(digest: str) -> dict:
+    return {
+        ("PaddlePaddle/PaddleOCR-VL-1.6", OLD_COMMIT): digest,
+        ("PaddlePaddle/PaddleOCR-VL-1.8", COMMIT): digest,
+    }
+
+
+def test_a_byte_identical_pinned_snapshot_stands_in_for_the_active_one(
+    tmp_path, monkeypatch
+):
+    import hashlib
+
+    path = make_old_cache(tmp_path)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    monkeypatch.setattr(
+        "ocrserver.token_count.KNOWN_TOKENIZER_SHA256", known_table(digest)
+    )
+    assert resolve_tokenizer_path(str(tmp_path), COMMIT) == path
+
+
+def test_a_stand_in_with_another_hash_or_for_a_branch_is_refused(tmp_path, monkeypatch):
+    make_old_cache(tmp_path, content='{"changed": true}')
+    monkeypatch.setattr(
+        "ocrserver.token_count.KNOWN_TOKENIZER_SHA256", known_table("0" * 64)
+    )
+    assert resolve_tokenizer_path(str(tmp_path), COMMIT) is None
+    assert resolve_tokenizer_path(str(tmp_path), "main") is None

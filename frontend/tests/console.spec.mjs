@@ -415,6 +415,68 @@ test("renders Markdown table output as cells", async ({ page }) => {
   await expect(page.locator("#ocr-results .pv-legend-box")).toBeHidden();
 });
 
+async function runSpottingGrid(page, response) {
+  await page.route("**/ocr", route => route.fulfill({ json: { ...OCR, task: "spotting", ...response } }));
+  await openHealthyConsole(page, "#ocr");
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1696;
+    canvas.height = 928;
+    return canvas.toDataURL().split(",")[1];
+  });
+  await page.locator("#ocr-task").selectOption("spotting");
+  await page.locator("#ocr-file").setInputFiles({ name: "grid.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+  await page.locator("#ocr-run").click();
+  return page.locator("#ocr-results .pv");
+}
+
+test("spotting scales legacy PNG pixels and normalized LOC onto the original separately", async ({ page }) => {
+  const loc = [500, 500, 1000, 500, 1000, 1000, 500, 1000].map(v => `<|LOC_${v}|>`).join("");
+  const viewer = await runSpottingGrid(page, {
+    result: `legacy [[854,462,1708,924]]\nword${loc}`,
+    boxes: [[854, 462, 1708, 924], [500, 500, 1000, 1000]], spotting_input_size: [1708, 924],
+  });
+  await expect(viewer.locator(".pv-rect")).toHaveCount(2);
+  for (const rect of await viewer.locator(".pv-rect").all()) {
+    const [x, y, w, h] = await rect.evaluate(node => ["x", "y", "width", "height"].map(k => Number(node.getAttribute(k))));
+    expect(x + w).toBeCloseTo(1696);
+    expect(y + h).toBeCloseTo(928);
+  }
+  await viewer.getByRole("tab", { name: "regions" }).click();
+  await expect(viewer.locator(".pv-b-head")).toContainText(["[848, 464, 1696, 928]", "[848, 464, 1696, 928]"]);
+  await expect(viewer.locator(".pv-b-content")).toHaveText(["legacy", "word"]);
+});
+
+test("spotting removes padding from both the overlay and region list", async ({ page }) => {
+  const loc = [0, 250, 750, 250, 750, 1000, 0, 1000].map(v => `<|LOC_${v}|>`).join("");
+  const viewer = await runSpottingGrid(page, {
+    result: `legacy [[420,308,1680,616]]\nmargin [[0,0,50,50]]\nword${loc}`,
+    boxes: [[420, 308, 1680, 616], [0, 250, 750, 1000]],
+    warnings: [{ code: "spotting_invalid_coordinates", message: "Invalid box", severity: "warning" }],
+    spotting_input_size: [1680, 924], spotting_padding: [594, 325],
+  });
+  const rects = viewer.locator(".pv-rect");
+  await expect(page.locator("#ocr-status")).toContainText("Partial OCR");
+  await expect(rects).toHaveCount(2);
+  expect(await rects.evaluateAll(nodes => nodes.map(node =>
+    ["x", "y", "width", "height"].map(k => Number(node.getAttribute(k)))
+  ))).toEqual([[127, 201, 1569, 526], [0, 69.5, 1569, 858.5]]);
+  await viewer.getByRole("tab", { name: "regions" }).click();
+  await expect(viewer.locator(".pv-b-head")).toContainText(["[127, 201, 1696, 727]", "[0, 70, 1569, 928]"]);
+  await expect(viewer.locator(".pv-b-content")).toHaveText(["legacy", "word"]);
+});
+
+test("empty spotting reports no regions without claiming success or failure", async ({ page }) => {
+  await page.route("**/ocr", route => route.fulfill({ json: { ...OCR, task: "spotting", result: "", boxes: [] } }));
+  await openHealthyConsole(page, "#ocr");
+  await page.locator("#ocr-task").selectOption("spotting");
+  await page.locator("#ocr-file").setInputFiles(IMAGE);
+  await page.locator("#ocr-run").click();
+  await expect(page.locator("#ocr-status")).toHaveText("Nessuna regione rilevata");
+  await expect(page.locator("#ocr-results")).toContainText("Nessuna regione rilevata");
+  await expect(page.locator("#ocr-results [role=alert]")).toHaveCount(0);
+});
+
 test("OCR result mirrors Parse with badges, an image viewer and spotting regions", async ({ page }) => {
   const loc = (...values) => values.map(v => `<|LOC_${v}|>`).join("");
   const result = `Hello${loc(100, 200, 300, 200, 300, 400, 100, 400)}\nWorld${loc(500, 500, 900, 500, 900, 600, 500, 600)}`;
@@ -505,6 +567,9 @@ test("shows truncation and incomplete-coordinate warnings without retrying", asy
   });
   await expect(page.locator("#ocr-results")).toContainText("[spotting_incomplete_coordinates]");
   await expect(page.locator("#ocr-results .metric-row")).toContainText("truncatedyes");
+  await expect(page.locator("#ocr-status")).toHaveAttribute("role", "status");
+  await expect(page.locator("#ocr-status")).toContainText("Partial OCR");
+  await expect(page.locator("#ocr-results")).toContainText("Partial OCR");
   await expect(page.locator("#ocr-run")).toBeEnabled();
   expect(requests).toBe(1);
 });
@@ -864,6 +929,27 @@ test("parse downloads markdown, json_ocr and json_rag named without the extensio
   expect(JSON.parse(files["report.json_ocr.json"])).not.toHaveProperty("json_rag");
   expect(JSON.parse(files["report.json_ocr.json"]).pages[0].markdown).toBe("# Parsed");
   expect(JSON.parse(files["report.json_rag.json"])).toEqual(rag);
+  await expect(page.locator("#parse-status")).toContainText("Parse complete");
+});
+
+test("partial OCR announces missing export and keeps the recoverable downloads", async ({ page }) => {
+  await openHealthyConsole(page);
+  const warnings = [
+    { code: "generation_unverified", message: "Check skipped.", target: { index: 0 }, details: { block: 1 } },
+    { code: "json_rag_incomplete_ocr", message: "No JSON RAG exported." },
+  ];
+  let posts = 0;
+  page.on("request", request => { if (new URL(request.url()).pathname === "/parse") posts++; });
+  const { downloads } = await parseWithDownloads(page, { ...PARSE, pages: [PARSED_PAGE], warnings, json_rag: null });
+  await expect(page.locator("#parse-status")).toHaveAttribute("role", "status");
+  await expect(page.locator("#parse-status")).toContainText("Partial OCR");
+  await expect(page.locator("#parse-results")).toContainText("generation_unverified");
+  await expect(page.locator("#parse-results")).toContainText("No JSON RAG exported.");
+  await expect.poll(() => downloads.length).toBe(2);
+  const files = await downloadedFiles(downloads);
+  expect(files["report.md"]).toContain("# Parsed");
+  expect(JSON.parse(files["report.json_ocr.json"]).warnings).toEqual(warnings);
+  expect(posts).toBe(1);
 });
 
 test("a failed json_rag export downloads nothing for it", async ({ page }) => {
@@ -1020,4 +1106,54 @@ test("progress polls never overlap", async ({ page }) => {
   expect(maxInflight).toBe(1);
   release();
   await expect(page.locator("#parse-results")).toContainText("processing time");
+});
+
+// PP-DocLayoutV4 (PaddleOCR-VL 1.8) returns a quadrilateral per block in
+// `polygon`; 1.6 archives carry the rectangle alone. Both must draw on the
+// page, hover, select and filter alike.
+async function parseImageWith(page, pages) {
+  await openHealthyConsole(page);
+  await page.route("**/parse", route => route.fulfill({ json: { ...PARSE, pages } }));
+  // A real page image: a 1-pixel preview would shrink the overlay below hit testing.
+  await page.locator("#parse-file").setInputFiles(path.join(FIXTURES, "dense_page.png"));
+  await page.locator("#parse-run").click();
+  return page.locator("#parse-results .pv");
+}
+
+test("result viewer draws block polygons and falls back to bbox", async ({ page }) => {
+  const quad = [[12, 18], [380, 40], [376, 96], [8, 74]];
+  const viewer = await parseImageWith(page, [{
+    page: 1, width: 400, height: 200, markdown: "Totale\n\nBody",
+    geometry: { rectify_requested: true, warp_params: [4.0, 0.97, 0.3, 0.0, 0.0] },
+    blocks: [
+      { type: "text", bbox: [8, 18, 380, 96], polygon: quad, content: "Totale", order: 0 },
+      { type: "doc_title", bbox: [10, 120, 390, 180], content: "Body", order: 1 },
+    ],
+  }]);
+  const shape = viewer.locator('.pv-rect[data-index="0"]');
+  await expect(shape).toHaveCount(1);
+  expect(await shape.evaluate(node => node.tagName)).toBe("polygon");
+  expect(await shape.getAttribute("points")).toBe("12,18 380,40 376,96 8,74");
+  expect(await viewer.locator('.pv-rect[data-index="1"]').evaluate(node => node.tagName)).toBe("rect");
+
+  await shape.hover({ force: true });
+  await expect(shape).toHaveClass(/hot/);
+  await shape.click({ force: true });
+  await expect(viewer.getByRole("tab", { name: "blocks" })).toHaveAttribute("aria-selected", "true");
+  await viewer.locator('.pv-lchip[data-type="text"]').click();
+  await expect(viewer.locator(".pv-rect.filtered")).toHaveCount(1);
+  await expect(shape).toHaveClass(/filtered/);
+});
+
+test("result viewer keeps 1.6 archive rectangles without geometry", async ({ page }) => {
+  const viewer = await parseImageWith(page, [{
+    page: 1, width: 400, height: 200, markdown: "Body",
+    blocks: [{ type: "text", bbox: [10, 60, 390, 120], content: "Body", order: 0 }],
+  }]);
+  const shape = viewer.locator('.pv-rect[data-index="0"]');
+  expect(await shape.evaluate(node => node.tagName)).toBe("rect");
+  expect([await shape.getAttribute("x"), await shape.getAttribute("y")]).toEqual(["10", "60"]);
+  expect([await shape.getAttribute("width"), await shape.getAttribute("height")]).toEqual(["380", "60"]);
+  await shape.hover({ force: true });
+  await expect(shape).toHaveClass(/hot/);
 });

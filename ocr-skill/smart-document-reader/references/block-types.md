@@ -1,4 +1,6 @@
-# Block types (PP-DocLayoutV3 via PaddleOCR-VL 1.6)
+# Block types (PP-DocLayoutV4 via PaddleOCR-VL 1.8)
+
+The 25 tags are the same in PaddleOCR-VL 1.6 (PP-DocLayoutV3) archives: read both alike.
 
 The two warnings about how well a page was read are explained at the end.
 
@@ -46,20 +48,20 @@ Neither sets a page `error`; no block and no chunk is marked.
   way about half of the page's text is absent from `blocks` and `markdown`; a
   dense page of many small blocks can score low and be complete. Say the page
   may be incomplete and suggest a check against the source; never guess the text.
-- `table_suspect`: the `table` or `content` block `details.block_id` was read in a
-  loop. `details.reason`: `low_density` (far too little text for the block's
-  size), `cut_repetition` (the text stops where a runaway dot leader was cut),
-  `repeated_rows` (rows repeated to the end). `details.reread` says what became
-  of it:
+- `table_suspect` identifies a `table` or `content` block by `details.block_id`.
+  The possible values of `details.reason` are `low_density` (little text for
+  the block's size), `cut_repetition` (truncated dot leader), `repeated_rows`
+  (rows repeated to the end) and `footnote_overlap` (a final row may repeat
+  the note below it). Check `details.reread` for the outcome.
   - `kept`: a second reading replaced the first; `content` is the second one and
     the warning is only `info`. It passed the same checks, so it is usually
     whole, not surely: say the table was read twice, do not call it verified.
-  - `rejected`: a second reading was made and was no better; `content` is the
-    first, incomplete one.
-  - `skipped`: no second reading was applied (no time left, or the reading
-    failed); `content` is incomplete.
-  - `off`: the server does not read twice (`OCR_TABLE_REREAD=false`); `content`
-    is incomplete.
+  - `rejected` means the second reading failed the checks.
+  - `skipped` means time ran out or the reading failed.
+  - `off` means the server skipped the second reading (`OCR_TABLE_REREAD=false`).
+
+  Unless the reading was `kept`, the original text may be incomplete or
+  double count a footnote. Check the source before using those values.
 
 In `json_rag.json` the chunks are the same with and without these warnings.
 `metadata.warnings` holds the codes, `metadata.low_layout_confidence_pages` and
@@ -68,3 +70,24 @@ also when its block was `kept`; both keys are missing from exports made before
 these checks).
 Before chunks are quoted as complete or loaded into a vector store, read the
 two lists and tell the user which pages they name.
+
+## Geometry of a page and its blocks
+
+`bbox` is the rectangle `[x1, y1, x2, y2]` and `polygon` the region outline, both in the
+pixels of the page the layout model received (`width`/`height`). PaddleOCR-VL 1.8 gives
+four corners. Use that polygon for the region outline on a skewed page. Paddle's
+own `bbox` can differ from the polygon's extent and include neighbouring content.
+Older 1.6 archives may omit the polygon or contain a contour.
+
+Page `geometry` in 1.8 results records the request and available model estimates.
+These fields do not certify which transformation was applied to an individual block.
+Older archives and pages with missing layout metadata may omit this information:
+
+- `rectify_requested`: whether the server asked the layout model to straighten the page
+  (the server setting decides; `auto` asks for image uploads only);
+- `warp_params`: the model's estimates `[roll_deg, quadrant_conf, shear_deg, kx, ky]`;
+  `null` marks a value that was not finite, in which case nothing was straightened.
+
+Straightening changes only the crops the recognizer read: `bbox` and `polygon` never
+move. When `rectify_requested` is false and `roll_deg` or `shear_deg` is large (a few
+degrees or more), say that the text of that photographed page may be less reliable.

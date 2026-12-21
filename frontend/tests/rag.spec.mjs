@@ -386,6 +386,21 @@ test("RAG discards an old listing after tab navigation and resolves legacy paren
   await expect(page.locator("#rag-storage-files tbody tr")).toHaveCount(1);
 });
 
+test("partial OCR from a legacy manifest remains visible when reopening JSON RAG", async ({ page }) => {
+  const archive = savedArchive(1);
+  const detail = savedFiles(archive);
+  detail.manifest.warnings = [{ code: "generation_unverified" }];
+  await page.route("**/storage/archives?**", route => route.fulfill({ json: { items: [archive] } }));
+  await page.route("**/storage/archive?**", route => route.fulfill({ json: detail }));
+  await page.route("**/storage/file?**", route => route.fulfill({ json: { chunks: [{ id: 1, text: "Recovered" }] } }));
+  await openHealthyConsole(page, "#rag");
+  await page.locator("#rag-storage-files .storage-file-choice").click();
+  await expect(page.locator("#rag-storage-files")).toContainText("Partial OCR");
+  await expect(page.locator("#rag-selected [role=status]").filter({ hasText: "Partial OCR" })).toBeVisible();
+  await page.locator("#rag-selected-json-summary").click();
+  await expect(page.locator("#rag-selected-json")).toContainText("Recovered");
+});
+
 test("section 02 receives the selected stored JSON RAG without a file picker or OCR request", async ({ page }) => {
   const archive = savedArchive(1);
   const rag = { chunks: [

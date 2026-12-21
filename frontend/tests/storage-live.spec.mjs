@@ -8,7 +8,10 @@ const reportDir = path.join(root, "docs/verification/seaweedfs");
 
 test.use({ trace: "off" }); // Authenticated live traces can contain local credentials.
 test("real storage archive can be browsed, downloaded and deleted", async ({ page, request }) => {
-  test.setTimeout(240_000);
+  test.setTimeout(600_000);
+  // Refresh is enabled once the whole archive list is loaded, which takes
+  // longer on a host with hundreds of archives.
+  const listed = { timeout: 120_000 };
   const base = process.env.OCR_UI_BASE_URL;
   if (!base) throw new Error("Set OCR_UI_BASE_URL to opt into the live storage test.");
   const env = await readFile(path.join(root, ".env"), "utf8");
@@ -46,9 +49,9 @@ test("real storage archive can be browsed, downloaded and deleted", async ({ pag
     const expectedBytes = await fileResponse.body();
     expect(expectedBytes.toString("utf8").toLowerCase()).toContain("quick brown fox");
     await page.goto(`${base}/#storage`);
-    await expect(page.locator("#storage-refresh")).toBeEnabled();
+    await expect(page.locator("#storage-refresh")).toBeEnabled(listed);
     await page.locator("#storage-kind").selectOption("parse");
-    await expect(page.locator("#storage-refresh")).toBeEnabled();
+    await expect(page.locator("#storage-refresh")).toBeEnabled(listed);
     // Current prefixes are <file>__<YYYYMMDDTHHMMSSffffffZ>__<code>/ (UTC day).
     const stamp = prefix.split("__")[1];
     const date = `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}`;
@@ -58,7 +61,7 @@ test("real storage archive can be browsed, downloaded and deleted", async ({ pag
     await page.locator("#storage-search").fill(jobId);
     const row = page.locator("#storage-archives tbody tr").filter({ hasText: jobId });
     for (let pages = 0; pages < 100; pages++) {
-      await expect(page.locator("#storage-refresh")).toBeEnabled();
+      await expect(page.locator("#storage-refresh")).toBeEnabled(listed);
       if (await row.count()) break;
       expect(await page.locator("#storage-next").isEnabled()).toBe(true);
       await page.locator("#storage-next").click();

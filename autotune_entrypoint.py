@@ -15,8 +15,9 @@ from pathlib import Path
 
 from calibration.generate import normalize_text
 from ocrserver.autotune.fingerprint import build_fingerprint
-from ocrserver.autotune.gates import cer
+from ocrserver.autotune.gates import cer, table_signature
 from ocrserver.autotune.profile import AutotuneConfig
+from ocrserver.autotune.runtime import RuntimeEnvironment
 from ocrserver.autotune.runner import MeasurementIsolationError, run as run_autotune
 from ocrserver.autotune.tiers import _env_bool, detect_gpu
 from ocrserver.config import Settings, load_settings
@@ -191,6 +192,19 @@ async def _async_measure(
             )
 
 
+def _reread_total_seconds() -> float:
+    """Read the process-local timer during serial, pre-server calibration."""
+    from ocrserver.metrics import GPU_PIPELINE_SECONDS
+
+    return sum(
+        sample.value
+        for metric in GPU_PIPELINE_SECONDS.collect()
+        for sample in metric.samples
+        if sample.name == "ocr_pipeline_phase_seconds_sum"
+        and sample.labels.get("phase") == "reread"
+    )
+
+
 async def _measure_workload(
     pipeline,
     candidate: dict,
@@ -205,7 +219,7 @@ async def _measure_workload(
     and CER so scoring cannot distort throughput or memory sampling. Return
     measured timings, quality, KV-cache peak and per-measurement preemption data.
     """
-    from ocrserver.pdf_utils import rasterize_pdf
+    from ocrserver.pdf_utils import rasterize_pdf_bgr
 
     settings = settings or Settings(vllm_url=vllm_url)
     warmup_start = time.monotonic()
@@ -220,8 +234,10 @@ async def _measure_workload(
     monitor_stop = asyncio.Event()
     monitor_task = asyncio.create_task(_monitor_vllm_metrics(vllm_url, monitor_stop))
     durations: list[float] = []
+    reread_seconds: list[float] = []
     markdowns: list[str] = []
     page_count = 0
+    unresolved_tables = 0
 
     # Items run sequentially; the concurrency being tuned lives inside each
     # predict (block-level VL fan-out). Only OCR is timed: CER is scored after
@@ -229,10 +245,11 @@ async def _measure_workload(
     # KV-cache sampling.
     try:
         for kind, raw, _ in workload:
+            before_reread = _reread_total_seconds() if kind == "pdf" else 0.0
             start = time.monotonic()
             if kind == "pdf":
                 pages = await asyncio.to_thread(
-                    rasterize_pdf,
+                    rasterize_pdf_bgr,
                     raw,
                     dpi=settings.parse_dpi,
                     max_pages=settings.max_pages,
@@ -245,6 +262,15 @@ async def _measure_workload(
                     settings.page_timeout,
                     settings.request_timeout,
                     close_images=True,
+                    encode_images=False,
+                    # As /parse does: rasterized pages carry their DPI, which
+                    # also selects the served rectification policy.
+                    dpi=settings.parse_dpi,
+                    # As /parse does: a table block the reading model looped
+                    # on is read again (OCR_TABLE_REREAD). PaddleOCR-VL 1.8
+                    # can loop on the IRS form's dot leaders; scoring that cut
+                    # reading would measure output /parse never serves.
+                    reread=settings.table_reread,
                 )
                 if len(results) != len(pages) or not results:
                     raise ValueError("Calibration PDF returned incomplete pages")
@@ -263,6 +289,14 @@ async def _measure_workload(
             ):
                 raise ValueError("Calibration OCR returned invalid output")
             durations.append(time.monotonic() - start)
+            reread_seconds.append(
+                _reread_total_seconds() - before_reread if kind == "pdf" else 0.0
+            )
+            unresolved_tables += sum(
+                suspect.get("reread") != "kept"
+                for page in results
+                for suspect in (page.get("quality") or {}).get("suspects") or []
+            )
             markdowns.append("\n".join(result["markdown"] for result in results))
     finally:
         monitor_stop.set()
@@ -301,9 +335,12 @@ async def _measure_workload(
 
     return {
         "pages_per_min": ppm,
+        "unresolved_tables": unresolved_tables,
         "cers": cers,
         "outputs": outputs,
+        "_table_signatures": [table_signature(md) for md in markdowns],
         "durations_seconds": durations,
+        "reread_seconds": reread_seconds,
         "p95_seconds": p95,
         "kv_cache_pct": observed["peak_kv_cache_pct"],
         "metric_samples": observed["samples"],
@@ -318,8 +355,11 @@ def prepare(env: Mapping[str, str] | None = None) -> dict:
     Use the supplied mapping for input settings, or os.environ when omitted.
     Return the startup action report without launching the API server.
     """
-    values = os.environ if env is None else env
-    if _env_bool(values, "OCR_ARCHIVE_ONLY"):
+    values = RuntimeEnvironment(os.environ if env is None else env)
+    if _env_bool(values, "OCR_CPU_ONLY"):
+        load_settings(values, None)
+        result = {"action": "disabled", "reason": "CPU mode"}
+    elif _env_bool(values, "OCR_ARCHIVE_ONLY"):
         # Archive-only serves stored archives: no GPU detection, no vLLM
         # probe, no model load and no calibration pass may run.
         result = {
@@ -359,13 +399,22 @@ def main() -> int:
     else:
         logger.info("Autotune result: %s", result)
 
+    settings = load_settings(os.environ, None)
+    if settings.cpu_only:
+        threads = str(settings.layout_threads)
+        os.environ.update(
+            OCR_LAYOUT_THREADS=threads,
+            OMP_NUM_THREADS=threads,
+            OPENBLAS_NUM_THREADS=threads,
+            MKL_NUM_THREADS=threads,
+        )
     command = [
         "uvicorn",
         "ocr_server:app",
         "--host",
         "0.0.0.0",
         "--port",
-        str(load_settings(os.environ, None).port),
+        str(settings.port),
         "--workers",
         "1",
         "--timeout-graceful-shutdown",

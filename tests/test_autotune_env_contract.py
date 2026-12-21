@@ -125,7 +125,7 @@ async def test_measurement_uses_effective_pdf_and_timeout_settings(monkeypatch):
                 page.close()
             return [{"markdown": "expected"}]
 
-    monkeypatch.setattr("ocrserver.pdf_utils.rasterize_pdf", rasterize)
+    monkeypatch.setattr("ocrserver.pdf_utils.rasterize_pdf_bgr", rasterize)
     monkeypatch.setattr(autotune_entrypoint, "_fetch_vllm_metrics", fetch)
     monkeypatch.setattr(autotune_entrypoint, "_monitor_vllm_metrics", monitor)
     settings = Settings(
@@ -150,6 +150,59 @@ async def test_measurement_uses_effective_pdf_and_timeout_settings(monkeypatch):
         },
         (3, 25, 70),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("table_reread", [True, False])
+async def test_calibration_reads_pdf_tables_again_as_parse_does(
+    monkeypatch, table_reread
+):
+    """Calibration measures the /parse pipeline, second readings included.
+
+    PaddleOCR-VL 1.8 can loop on the dot leaders of the IRS form's table;
+    /parse reads such a block again (OCR_TABLE_REREAD), so calibration must
+    too, or it scores a reading /parse never serves.
+    """
+    from PIL import Image
+
+    from ocrserver.metrics import GPU_PIPELINE_SECONDS
+
+    rereads = []
+    timer = GPU_PIPELINE_SECONDS.labels(phase="reread")
+    timer.observe(2.0)  # Previous candidate, outside the measurement.
+
+    async def fetch(_url):
+        return {"kv_cache_pct": 0.1, "preemption_total": 0}
+
+    async def monitor(_url, stop):
+        await stop.wait()
+        return {"peak_kv_cache_pct": 0.1, "preemption_total": 0, "samples": 1}
+
+    class Pipeline:
+        async def parse_document(self, pages, *args, reread=False, **kwargs):
+            rereads.append(reread)
+            if reread:
+                timer.observe(0.25)
+            for page in pages:
+                page.close()
+            return [{"markdown": "expected"}]
+
+    monkeypatch.setattr(
+        "ocrserver.pdf_utils.rasterize_pdf_bgr",
+        lambda raw, **kwargs: [Image.new("RGB", (1, 1))],
+    )
+    monkeypatch.setattr(autotune_entrypoint, "_fetch_vllm_metrics", fetch)
+    monkeypatch.setattr(autotune_entrypoint, "_monitor_vllm_metrics", monitor)
+    settings = Settings(table_reread=table_reread)
+    result = await autotune_entrypoint._measure_workload(
+        Pipeline(),
+        {"vl_lanes": 2},
+        [("pdf", b"pdf", "expected")],
+        settings.vllm_url,
+        settings,
+    )
+    assert rereads == [table_reread]
+    assert result["reread_seconds"] == pytest.approx([0.25 if table_reread else 0.0])
 
 
 @pytest.mark.asyncio
@@ -285,3 +338,207 @@ def test_vllm_and_layout_reserve_the_same_selected_gpu():
     compose = (Path(__file__).resolve().parents[1] / "compose.yml").read_text()
     assert "count: all" not in compose
     assert compose.count('device_ids: ["${OCR_GPU_DEVICE:-0}"]') == 2
+
+
+def test_api_and_vllm_resolve_the_same_default_revision():
+    """An empty OCR_VLLM_MODEL_REVISION must land both services on one snapshot.
+
+    Compose passes the variable through unchanged to ocr-api and to vLLM; each
+    service resolves an empty value to DEFAULT_MODEL_REVISION itself. A
+    hard-coded Compose default for one service only would let vLLM serve one
+    revision while ocr-api looks for the tokenizer of another.
+    """
+    from pathlib import Path
+
+    from ocrserver.autotune.tiers import (
+        DEFAULT_MODEL_REPO,
+        DEFAULT_MODEL_REVISION,
+        build_vllm_command,
+        select_tier,
+    )
+    from ocrserver.config import load_settings
+
+    compose = (Path(__file__).resolve().parents[1] / "compose.yml").read_text()
+    assert compose.count("OCR_VLLM_MODEL_REVISION: ${OCR_VLLM_MODEL_REVISION:-}") == 2
+    env = {"OCR_VLLM_MODEL_REVISION": ""}
+    assert load_settings(env, None).vllm_model_revision == DEFAULT_MODEL_REVISION
+    command = build_vllm_command(select_tier(None, {}), DEFAULT_MODEL_REPO, 8080, env)
+    assert command[command.index("--revision") + 1] == DEFAULT_MODEL_REVISION
+
+
+def test_compose_passes_layout_rectify_to_ocr_api():
+    import re
+    from pathlib import Path
+
+    # Like OCR_TABLE_REREAD: an empty value, so the default lives in config.py.
+    assert "OCR_LAYOUT_RECTIFY: ${OCR_LAYOUT_RECTIFY:-}" in _ocr_api_service()
+    template = (Path(__file__).resolve().parents[1] / ".env.example").read_text()
+    assert re.search(r"^OCR_LAYOUT_RECTIFY=$", template, re.M)
+
+
+@pytest.mark.asyncio
+async def test_calibration_uses_the_served_policy(monkeypatch):
+    """Calibration rasterized PDFs carry their DPI, images none, as /parse does."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from ocrserver.pipeline_backend import PipelineBackend
+    from test_mcp_tools import PNG
+
+    class Recording:
+        def __init__(self):
+            self.kwargs = []
+
+        def predict_iter(self, arrays, **kwargs):
+            self.kwargs.append(kwargs)
+            for _ in arrays:
+                yield SimpleNamespace(markdown="expected", json={})
+
+        def predict(self, array, **kwargs):
+            self.kwargs.append(kwargs)
+            return [SimpleNamespace(markdown="expected", json={})]
+
+    async def fetch(_url):
+        return {"kv_cache_pct": 0.1, "preemption_total": 0}
+
+    async def monitor(_url, stop):
+        await stop.wait()
+        return {"peak_kv_cache_pct": 0.1, "preemption_total": 0, "samples": 1}
+
+    monkeypatch.setattr(
+        "ocrserver.pdf_utils.rasterize_pdf_bgr",
+        lambda raw, **kwargs: [np.zeros((4, 4, 3), dtype=np.uint8)],
+    )
+    monkeypatch.setattr(autotune_entrypoint, "_fetch_vllm_metrics", fetch)
+    monkeypatch.setattr(autotune_entrypoint, "_monitor_vllm_metrics", monitor)
+    import base64
+
+    settings = Settings(layout_rectify="auto")
+    paddle = Recording()
+    backend = PipelineBackend(settings, "http://unused", _pipeline=paddle)
+    await autotune_entrypoint._measure_workload(
+        backend,
+        {"vl_lanes": 1},
+        [
+            ("pdf", b"pdf", "expected"),
+            ("image", base64.b64decode(PNG), "expected"),
+        ],
+        settings.vllm_url,
+        settings,
+    )
+    await backend.aclose(1)
+    # Warm-up image, then the PDF (rasterized: not rectified), then the image.
+    assert [call["use_layout_deform"] for call in paddle.kwargs] == [True, False, True]
+
+
+def test_fingerprint_reuses_one_rectify_mode_and_invalidates_another(monkeypatch):
+    monkeypatch.setattr("ocrserver.autotune.fingerprint._source_digest", lambda: "same")
+    off = {"OCR_LAYOUT_RECTIFY": "off"}
+    assert build_fingerprint(None, off) == build_fingerprint(None, off)
+    assert build_fingerprint(None, off) != build_fingerprint(
+        None, {"OCR_LAYOUT_RECTIFY": "on"}
+    )
+
+
+def test_fingerprint_reuses_one_table_reread_setting_and_invalidates_another(
+    monkeypatch,
+):
+    # Calibration reads looping tables again only when OCR_TABLE_REREAD is on,
+    # so a profile measured with one setting must not be reused with the other.
+    monkeypatch.setattr("ocrserver.autotune.fingerprint._source_digest", lambda: "same")
+    on = {"OCR_TABLE_REREAD": "true"}
+    assert build_fingerprint(None, on) == build_fingerprint(None, on)
+    assert build_fingerprint(None, on) != build_fingerprint(
+        None, {"OCR_TABLE_REREAD": "false"}
+    )
+
+
+def test_verified_engine_cap_and_fallback(tmp_path, monkeypatch):
+    from ocrserver.config import load_settings
+    from ocrserver.autotune.tiers import DEFAULT_MODEL_REPO, DEFAULT_MODEL_REVISION
+
+    path = tmp_path / "runtime.json"
+    env = {
+        "OCR_VLLM_HARDWARE_FILE": str(path),
+        "SDM_RUNTIME_ID": "current",
+        "OCR_VLLM_MAX_NUM_SEQS": "",
+    }
+    state = {
+        "schema_version": 2,
+        "runtime_id": "current",
+        "gpu": {
+            "uuid": "GPU-1",
+            "name": "card",
+            "vram_gb": 8,
+            "compute_capability": [8, 0],
+        },
+        "tier": {"max_num_seqs": 1},
+        "vllm_version": "0.32.0",
+        "model": DEFAULT_MODEL_REPO,
+        "command": [
+            "vllm",
+            "serve",
+            DEFAULT_MODEL_REPO,
+            "--revision",
+            DEFAULT_MODEL_REVISION,
+            "--max-num-seqs",
+            "1",
+        ],
+    }
+    path.write_text(json.dumps(state))
+    monkeypatch.setattr("subprocess.check_output", lambda *a, **k: "GPU-other")
+    with pytest.raises(ValueError, match="UUID"):
+        load_settings(dict(env, OCR_AUTOTUNE="off"), None)
+    monkeypatch.setattr("subprocess.check_output", lambda *a, **k: "GPU-1")
+    for action in ("disabled", "fallback", "reused"):
+        settings = load_settings(
+            dict(env, OCR_AUTOTUNE_ACTION=action),
+            {"decisions": {"vl_lanes": 8, "layout_threads": 4}},
+        )
+        assert (
+            settings.vl_lanes == settings.vl_max_num_seqs == 1
+            and settings.layout_threads is None
+        )
+    for key in ("OCR_VL_LANES", "OCR_VLLM_MAX_NUM_SEQS"):
+        with pytest.raises(ValueError):
+            load_settings({**env, key: "8"}, None)
+    fp = build_fingerprint(None, env)
+    result = run(AutotuneConfig(mode="full"), fp, env, measure_fn=None)
+    assert result["decisions"]["vl_lanes"] == 1
+    for delta in (
+        {"runtime_id": "other"},
+        {"model": "other"},
+        {"command": []},
+        {"tier": {"max_num_seqs": 2}},
+    ):
+        path.write_text(json.dumps({**state, **delta}))
+        with pytest.raises(ValueError):
+            load_settings(env, None)
+    path.unlink()
+    with pytest.raises(ValueError):
+        load_settings(env, None)
+    assert load_settings({}, None).vl_max_num_seqs == 16
+
+
+def test_live_objective_argument():
+    from scripts.verify_autotune_live import parse_args
+
+    base = ["--output", "trial.json", "--mode", "full"]
+    assert parse_args(base).objective == "balanced"
+    assert parse_args(base + ["--objective", "throughput"]).objective == "throughput"
+    with pytest.raises(SystemExit):
+        parse_args(base + ["--objective", "wrong"])
+
+
+def test_one_sequence_failure_is_bounded():
+    def failed(candidate, items):
+        raise RuntimeError("no measurement")
+
+    result = run(
+        AutotuneConfig(mode="full"),
+        {"layout_device_type": "gpu", "resolved_seq_limit": 1},
+        {"OCR_VLLM_MAX_NUM_SEQS": "1"},
+        measure_fn=failed,
+    )
+    assert result["action"] == "fallback" and result["decisions"]["vl_lanes"] == 1

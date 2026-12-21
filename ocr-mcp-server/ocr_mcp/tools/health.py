@@ -51,7 +51,10 @@ async def require_healthy(ctx: ToolContext) -> None:
         # Checked before the status: an archive-only API is healthy and still
         # refuses OCR, and the fix is a different launch, not patience.
         raise ToolError(ARCHIVE_ONLY_REFUSAL)
-    if health.get("status") != "healthy":
+    if health.get("status") != "healthy" or health.get("backend_status") in (
+        "unreachable",
+        "disabled",
+    ):
         raise ToolError(
             "OCR backend unavailable — parsing and recognition are paused "
             "until /health reports healthy. Call ocr_check_health for "
@@ -75,12 +78,15 @@ def register(mcp: MCPServer, ctx: ToolContext) -> None:
     async def check_health(params: CheckHealthInput) -> StructuredToolResult:
         """Check OCR API health and inference readiness without running OCR.
 
-        Reads the current vLLM poll and autotune summary. HTTP 200 can report
-        degraded; only status='healthy' with ocr_enabled=true permits
-        inference. mode='archive_only' (vllm='disabled') is a healthy server
-        that serves stored archives only: the inference tools refuse before
-        any POST, while storage, RAG and Office tools work. This does not
-        load models or test document recognition quality.
+        Readiness requires status='healthy' and ocr_enabled=true. HTTP 200 can
+        report degraded. With autotune.action='per_worker' all GPU workers
+        must first be ready together. Afterwards one ready worker suffices.
+        Use ocr_get_stats to check for reduced capacity. In archive_only
+        mode OCR is disabled. A CPU server reports inference_backend='llama.cpp'
+        and backend_status='reachable' when ready.
+        In archive_only mode vllm='disabled' and inference tools refuse before any POST.
+        Storage, RAG on existing parses and Office tools remain available.
+        This check runs no recognition.
 
         Args:
             params (CheckHealthInput): response_format ('markdown' or 'json').
@@ -143,6 +149,9 @@ def register(mcp: MCPServer, ctx: ToolContext) -> None:
         Returns:
             Markdown fact lines plus structured content, or JSON:
             {"queue_size": float, "active": float}
+            GPU groups also return gpu_workers_total, gpu_workers_ready and
+            gpu_workers_busy as counts. A ready worker can also be busy.
+            Check health separately before submitting a document.
 
         Examples:
             Use when: deciding whether to wait after queue_full or slots_full.

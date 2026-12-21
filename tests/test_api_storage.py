@@ -9,7 +9,7 @@ import re
 import httpx
 import pytest
 from test_api_auth_tokens import printed_by
-from test_api_json_rag import BlockPipeline
+from test_api_json_rag import BlockPipeline, GenerationPipeline
 from test_api_office import converter  # noqa: F401
 from test_chunk_api import InlineRuntime, TextPipeline
 from test_chunk_engine import document
@@ -446,6 +446,65 @@ async def test_operation_line_names_caller_pages_job_and_duration_only(path, bod
     assert PNG not in lines
 
 
+@pytest.mark.parametrize("reason", ["unknown", "error", "length", "skipped"])
+async def test_unverified_generation_is_partial_in_archive(monkeypatch, reason):
+    from test_parse_blocks import parse_pdf, use_engine_doubles
+
+    use_engine_doubles(monkeypatch)
+    settings, client = configured(), MemoryS3()
+    store = ArtifactStore(settings, client=client)
+    app = create_app(
+        settings, GenerationPipeline(reason), FakeRecognizer(), artifact_store=store
+    )
+    try:
+        response = await parse_pdf(app, 3, json_rag="true")
+    finally:
+        await store.close()
+    assert response.status_code == 200
+    files = archive_files(client)
+    manifest = json.loads(files["manifest.json"])
+    assert manifest["complete"] is True
+    assert manifest["partial_ocr"] is True
+    assert manifest["pages"] == 3
+    code = "generation_truncated" if reason == "length" else "generation_unverified"
+    (warning,) = [w for w in manifest["warnings"] if w["code"] == code]
+    assert warning["target"] == {"field": "page", "index": 2}
+    assert warning["details"] == {
+        "block_id": 1,
+        "stage": "form_check",
+        "finish_reason": reason,
+    }
+    assert "json_rag.json" not in files
+    assert json.loads(files["json_ocr.json"])["pages"][2]["markdown"] == "# Fixture"
+
+
+@pytest.mark.parametrize(
+    "code", ["generation_unverified", "spotting_invalid_coordinates", None]
+)
+async def test_old_archive_partial_inferred_without_writing(code):
+    from test_storage_browser import MemoryS3 as BrowserS3
+    from test_storage_browser import configured as browser_settings
+
+    client = BrowserS3()
+    prefix = client.current_archive()
+    key = prefix + "manifest.json"
+    manifest = json.loads(client.objects[key])
+    if code:
+        manifest["warnings"] = [{"code": code}]
+    else:
+        del manifest["partial_ocr"]
+    original = client.objects[key] = json.dumps(manifest).encode()
+    storage = StorageBrowser(browser_settings(), client=client)
+    try:
+        listing = await storage.archives()
+        detail = await storage.archive(prefix)
+    finally:
+        await storage.close()
+    assert listing["items"][0]["partial_ocr"] is bool(code)
+    assert bool(detail["manifest"].get("partial_ocr")) is bool(code)
+    assert client.objects[key] == original
+
+
 async def test_partial_ocr_is_a_complete_archive_with_a_separate_indicator():
     class Partial(FakePipeline):
         async def parse_document(self, *args, **kwargs):
@@ -631,10 +690,17 @@ async def test_disabled_parity_cors_headers_and_openapi():
     assert not response.json()["warnings"]
     assert response.json()["pages"][0]["markdown"] == "# Fixture"
     assert "X-OCR-Archive-Key" in response.headers["access-control-expose-headers"]
+    storage_headers = {"X-OCR-Storage-Status", "X-OCR-Job-Id", "X-OCR-Archive-Key"}
     for path in ("/parse", "/ocr", "/parse/chunks"):
-        assert set(
-            app.openapi()["paths"][path]["post"]["responses"]["200"]["headers"]
-        ) == {"X-OCR-Storage-Status", "X-OCR-Job-Id", "X-OCR-Archive-Key"}
+        headers = app.openapi()["paths"][path]["post"]["responses"]["200"]["headers"]
+        if path == "/parse/chunks":
+            assert set(headers) == storage_headers | {"X-OCR-Scope"}
+            assert set(headers["X-OCR-Scope"]["schema"]["enum"]) == {
+                "page_prefix",
+                "complete_document",
+            }
+        else:
+            assert set(headers) == storage_headers
 
 
 async def test_capture_failure_preserves_success(monkeypatch):
@@ -657,6 +723,7 @@ async def test_capture_failure_preserves_success(monkeypatch):
     assert response.status_code == 200
     assert response.headers["x-ocr-storage-status"] == "failed"
     assert response.json()["warnings"][-1]["code"] == "storage_failed"
+    assert "OCR succeeded" not in response.text
     assert not client.objects
 
 
@@ -743,6 +810,8 @@ async def test_partial_parse_archive_marks_partial_and_unprocessed_pages(
     assert manifest["unprocessed_pages"] == [5, 6, 7, 8, 9]
     rag = json.loads(files["json_rag.json"])
     assert rag["metadata"]["unprocessed_pages"] == [5, 6, 7, 8, 9]
+    assert rag["metadata"]["failed_pages"] == [5, 6, 7, 8, 9]
+    assert rag["metadata"]["partial_ocr"] is True
     assert listing.json()["items"][0]["unprocessed_pages"] == [5, 6, 7, 8, 9]
 
 
@@ -851,3 +920,22 @@ async def test_page_markdown_links_crops_from_its_folder_and_skips_failed_pages(
     ]
     assert page_names == expected == sorted(expected)
     assert manifest["pages"] == 12 and manifest["partial_ocr"] is True
+
+
+async def test_cpu_archive_keeps_tokenizer_and_projector_identity():
+    settings, client = configured(cpu_only=True), MemoryS3()
+    store = ArtifactStore(settings, client=client)
+    app = create_app(settings, ImagePipeline(), FakeRecognizer(), artifact_store=store)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://test"
+        ) as http:
+            response = await http.post("/parse", json={"image_base64": PNG})
+    finally:
+        await store.close()
+    assert response.status_code == 200 and response.json()["pages"][0]["images"] is None
+    manifest = json.loads(archive_files(client)["manifest.json"])
+    assert manifest["model_revision"] == settings.vllm_model_revision
+    assert manifest["effective"]["inference_backend"] == "llama.cpp"
+    assert len(manifest["effective"]["projector_sha256"]) == 64
+    assert len(manifest["effective"]["gguf_revision"]) == 40

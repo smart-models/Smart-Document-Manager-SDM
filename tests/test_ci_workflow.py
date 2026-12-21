@@ -240,3 +240,10 @@ def test_offline_guides_are_required_and_supply_release_evidence():
     )
     assert "--require guides.log" in required
     assert "--require guides.xml" in required
+
+
+def test_cpu_images_are_checked():
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    for target in ("cpu-server", "ocr-api-cpu"):
+        assert f"docker build --check -f Dockerfile.cpu --target {target} ." in workflow
+    assert "compose.cpu.yml" in workflow

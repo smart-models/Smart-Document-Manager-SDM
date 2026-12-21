@@ -10,17 +10,38 @@ actually consumed for each crop.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
+from ocrserver.autotune.tiers import DEFAULT_MODEL_REPO
 from ocrserver.schemas import Block, TokenUsage
 
 logger = logging.getLogger(__name__)
 
-MODEL_REPO = "PaddlePaddle/PaddleOCR-VL-1.6"
+# Repository whose snapshot holds the local tokenizer: the served model.
+MODEL_REPO = DEFAULT_MODEL_REPO
+# Immutable tokenizer identities known to SDM: (repository, 40-hex commit) ->
+# SHA-256 of that snapshot's tokenizer.json. PaddleOCR-VL 1.6 and 1.8 ship a
+# byte-identical tokenizer.json, so a document labelled with either pinned
+# revision has exactly the token counts the other would produce. The chunker
+# accepts a label of a repository other than MODEL_REPO only through this
+# table and only when the hash equals the local tokenizer's (see
+# PaddleTokenizer.assert_compatible). Branches and tags never qualify: they
+# move, and a moving reference cannot prove a hash.
+KNOWN_TOKENIZER_SHA256: dict[tuple[str, str], str] = {
+    (
+        "PaddlePaddle/PaddleOCR-VL-1.6",
+        "c5630abae1d940eafe0697512a0325494b02ab42",
+    ): "c8a215a59183d0d0781adc33bacd3ce6162716f7fd568fb30234a74d69803a7d",
+    (
+        "PaddlePaddle/PaddleOCR-VL-1.8",
+        "104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5",
+    ): "c8a215a59183d0d0781adc33bacd3ce6162716f7fd568fb30234a74d69803a7d",
+}
 TokenizerLoader = Callable[[Path], Any]
 
 
@@ -35,7 +56,10 @@ def resolve_tokenizer_path(cache_dir: str, revision: str) -> Path | None:
     """Locate ``tokenizer.json`` inside a Hugging Face cache.
 
     ``revision`` may be a commit hash (used directly as snapshot directory) or
-    a branch/tag, resolved through the cache's ``refs`` file first.
+    a branch/tag, resolved through the cache's ``refs`` file first. When the
+    served model's pinned commit is not cached, a byte-identical
+    ``tokenizer.json`` of another pinned revision stands in for it
+    (``_equivalent_snapshot``).
     """
     if not cache_dir or not revision:
         return None
@@ -53,6 +77,37 @@ def resolve_tokenizer_path(cache_dir: str, revision: str) -> Path | None:
         candidate = snapshot / "tokenizer.json"
         if candidate.is_file():
             return candidate
+    return _equivalent_snapshot(cache_dir, revision)
+
+
+def _equivalent_snapshot(cache_dir: str, revision: str) -> Path | None:
+    """Another pinned revision's ``tokenizer.json`` with the same bytes, or None.
+
+    Only for the served model's pinned commit: after an upgrade the cache may
+    still hold only the previous model (an archive-only start never downloads
+    the new one), yet ``KNOWN_TOKENIZER_SHA256`` vouches that both ship the
+    same file. The candidate is hashed before it is accepted, so a different
+    file under a known name never counts tokens.
+    """
+    expected = KNOWN_TOKENIZER_SHA256.get((MODEL_REPO, revision))
+    if expected is None:
+        return None
+    for (repo, commit), digest in KNOWN_TOKENIZER_SHA256.items():
+        if repo == MODEL_REPO or digest != expected:
+            continue
+        candidate = (
+            Path(cache_dir)
+            / "hub"
+            / f"models--{repo.replace('/', '--')}"
+            / "snapshots"
+            / commit
+            / "tokenizer.json"
+        )
+        try:
+            if hashlib.sha256(candidate.read_bytes()).hexdigest() == expected:
+                return candidate
+        except OSError:
+            continue
     return None
 
 

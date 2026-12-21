@@ -2,12 +2,11 @@
 
 import itertools
 import json
-import os
-from pathlib import Path
 
 import pytest
 from hypothesis import given, settings, strategies as st
 
+from ocrserver.autotune.tiers import DEFAULT_MODEL_REVISION
 from ocrserver.chunking.canonical import canonical_bytes
 from ocrserver.chunking.engine import chunk_document
 from ocrserver.chunking.tokenizer import PaddleTokenizer
@@ -50,13 +49,8 @@ def test_small_packing_matches_exhaustive_partition_oracle(lengths, budget):
 
 
 @pytest.fixture(scope="module")
-def paddle():
-    cache = os.environ.get("OCR_TEST_TOKENIZER_CACHE") or str(
-        ROOT / ".scratch/ocr-rag-implementation/tokenizer-cache"
-    )
-    if not Path(cache).is_dir():
-        pytest.skip("Set OCR_TEST_TOKENIZER_CACHE to the pinned local Paddle snapshot")
-    return PaddleTokenizer(cache, "c5630abae1d940eafe0697512a0325494b02ab42")
+def paddle(paddle_cache_dir):
+    return PaddleTokenizer(paddle_cache_dir, DEFAULT_MODEL_REVISION)
 
 
 def test_actual_paddle_matches_normative_canonical_fixture(paddle):

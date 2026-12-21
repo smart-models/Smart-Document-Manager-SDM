@@ -1,17 +1,17 @@
 {
   "app": {
     "image": "ocr-api:latest",
-    "image_id": "sha256:e58fdd23673553739f3b597dbc570f7072e732f11574bb86b9557dfcf8f3fe80",
+    "image_id": "sha256:3f9e0c4c25aab67414345c47c664561f18c132a6d74c96d60ae9d81f7fec6f4f",
     "python": "3.11.16",
     "lock": "app-py311-linux.txt",
-    "sha256": "6b3c2b7e8d12ab1527dddd297b5836f4a8f169be0dfc40a23b3a4994b542d6ca"
+    "sha256": "fa9d7e469a80409261f1d40415699792e8bd8f0e5a5741d132c4522c207d94ab"
   },
   "mcp": {
     "image": "personal-smart-ocr-mcp:latest",
-    "image_id": "sha256:3e50035199e353077f7a0b9c8a5cdfb0481c42e122954e8cb4824e3d6aa1e666",
+    "image_id": "sha256:3c4388deab8b90a043893f896215a6b8c1a82aeefa93337e4e30a62fd8d9177e",
     "python": "3.11.16",
     "lock": "mcp-py311-linux.txt",
-    "sha256": "fc8f0e52ddb49cc835f113901b97bce68ec3f0ca0ec25a8bf4ad9b1bf647ea46"
+    "sha256": "82a642b344bec4cf95356d198c92033386d1271f7f67a02b8ff790225e70cf54"
   },
   "vllm": {
     "image": "ocr-vllm:0.32.0-security",
@@ -20,5 +20,12 @@
     "lock": "vllm-py312-linux.txt",
     "sha256": "f5477eca645835a5db2dd8feca6c9815ebdf4260985fd3079d7e73e409d80e44",
     "base_image": "vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34"
+  },
+  "cpu": {
+    "image": "ocr-api:cpu",
+    "image_id": "sha256:5d608f1ebe76974093c4562329b9feef1bed32cdd0ffc6c36426c58c05a2c24c",
+    "python": "3.11.16",
+    "lock": "cpu-py311-linux.txt",
+    "sha256": "f82f9ca751c88882de8088ff19c57705356b7d4553500af45fb0cc982026532d"
   }
 }

@@ -176,11 +176,9 @@ def test_two_intact_fences_in_one_source_are_not_counted_as_a_split_block():
     assert observations[0]["events"].get("code_blocks_split", 0) == 0
 
 
-@pytest.mark.skipif(
-    not Path(".scratch/ocr-rag-implementation/tokenizer-cache").is_dir(),
-    reason="local Paddle tokenizer cache unavailable",
-)
-async def test_production_worker_exports_statistics_only_to_parent_metrics():
+async def test_production_worker_exports_statistics_only_to_parent_metrics(
+    paddle_cache_dir,
+):
     import json
 
     from prometheus_client import CollectorRegistry, generate_latest
@@ -194,9 +192,7 @@ async def test_production_worker_exports_statistics_only_to_parent_metrics():
     runtime = ChunkRuntime(
         Settings(
             chunk_max_workers=1,
-            hf_cache_dir=str(
-                Path(".scratch/ocr-rag-implementation/tokenizer-cache").resolve()
-            ),
+            hf_cache_dir=paddle_cache_dir,
         ),
         telemetry=ChunkMetrics(registry=registry),
     )

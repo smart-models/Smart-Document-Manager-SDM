@@ -4,6 +4,10 @@
 
 <h1 align="center">Smart Document Manager (SDM)</h1>
 
+**Development status.** This branch integrates PaddleOCR-VL 1.8 into SDM
+1.1.0. Release awaits upstream confirmation of the model weights’ licence
+and the maintainers’ assessment of model maturity.
+
 ## 💡 What is it?
 
 **Smart Document Manager (SDM)** aims to be the shortest path from a pile of
@@ -22,11 +26,9 @@ of text with the table flattened into it — and running it should cost you one
 command rather than a per-page bill.
 
 **Running well on consumer-grade hardware is a design constraint, not a side
-effect.** The model is small on purpose — a 0.9B-class VL model, not a 7B one
-— and only one service in the stack loads it at all. A pre-start autotuner
-then fingerprints the GPU it actually finds and calibrates concurrency and
-thread counts against a bundled corpus, so the stack tunes itself to your
-hardware instead of assuming a datacenter.
+effect.** Each selected NVIDIA GPU runs one copy of the 0.9B-class VL model
+in vLLM. By default the stack uses GPU 0. A pre-start autotuner checks the
+device and calibrates concurrency and thread counts on a bundled corpus.
 
 **Your documents stay on your machine — that is the reason this project
 exists.** No page is ever sent to a hosted AI API, the way OCR features are
@@ -59,9 +61,10 @@ make a cloud-hosted agent private.
 * **Prepare a RAG corpus without writing a chunker.** An explicit chunking
   step packs the parse output into token-bounded, section-aware units —
   counted with the model's own tokenizer, deterministic, on CPU, without
-  calling the model again. Tables and code blocks stay whole, page furniture
-  stays out of the body, and every chunk keeps its provenance: document,
-  page, block and section. You can refine the cuts by hand afterwards; the
+  calling the model again. By default, data tables and code blocks stay whole.
+  A recognized table of contents can split between entries so each entry stays
+  with its page reference. Page furniture stays out of the body, and every
+  chunk keeps its document, page, block and section provenance. You can refine the cuts by hand afterwards; the
   model is never re-run.
 * **Give a coding agent eyes for documents — and let it drive.** With the MCP
   server enabled, Claude Code or any other MCP client operates the whole
@@ -92,20 +95,38 @@ make a cloud-hosted agent private.
 
 ## 🚀 How do I start?
 
-Three things first: Docker with Compose 2.24.4 or newer and Python 3.11 or
-newer on PATH; an NVIDIA GPU that Docker can see — NVIDIA Container Toolkit
-on Linux, Docker Desktop with the WSL 2 backend on Windows; and an `.env`
-copied from `.env.example` with its tokens filled in. Then one command:
+Install Docker with Compose 2.24.4 or newer and Python 3.11 or newer on PATH.
+For experimental CPU inference on Linux x86-64 with AVX2, configure the
+tokens and use `pwsh stack.ps1 up -CpuOnly -Wait` or
+`bash stack.sh up --cpu-only --wait`. Allow 8 GiB each for the model and API
+plus Docker overhead. See [CPU limitations](scripts/README.md#cpu-only-mode).
+
+**Check tables against the source before using their numbers.** Both CPU
+and NVIDIA can merge columns or omit a row even when every page completes.
+On a three-page form, both engines returned three columns instead of four
+at 200 DPI and missed one of 19 rows at 250 DPI. Check headings, row counts,
+amounts and totals. A higher DPI alone does not guarantee better results.
+
+For the default NVIDIA mode, make your NVIDIA GPU visible to Docker using NVIDIA Container Toolkit on
+Linux or Docker Desktop with the WSL 2 backend on Windows. vLLM requires
+compute capability 7.5 or higher. Check Paddle layout support for your GPU
+as well. Copy `.env.example` to `.env`, fill in the tokens and run the
+command for your platform.
 
     pwsh stack.ps1 up -Wait     # Windows (PowerShell)
     bash stack.sh up --wait     # Linux / macOS
 
 The launcher verifies the tokens, builds the images, starts the model server,
 waits for it, lets the API calibrate itself against your GPU, then starts
-MCP. The first run downloads the model and runs the full calibration, so it
-is a good deal slower than every run after. When it finishes, the API answers
+MCP. The first run downloads the model and, by default, runs a quick
+calibration with the balanced objective. When it finishes, the API answers
 on `http://127.0.0.1:8020` with the web console already on it, and the MCP
 endpoint on `http://127.0.0.1:8021/mcp`.
+
+Use [GPU selection](scripts/README.md#gpu-selection) to choose one device or
+try the experimental multi-GPU mode. It processes independent documents in
+parallel. Each document stays on one worker and each GPU must fit its own
+model. The group needs a separate internal credential.
 
 `down` stops it again, `logs` follows it, `status` shows what is running —
 [`cli.html`](guide/cli.html) covers the rest.

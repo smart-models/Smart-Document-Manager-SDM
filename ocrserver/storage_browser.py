@@ -25,6 +25,7 @@ from ocrserver.archive_names import (
     parse_prefix,
     prefix_from_key,
 )
+from ocrserver.quality import partial_ocr
 from ocrserver.storage_index import (
     INDEX_ENTRIES,
     INDEX_READY,
@@ -61,7 +62,9 @@ _GONE = object()
 TEXT_PREVIEW_BYTES = 1024 * 1024
 PNG_PREVIEW_BYTES = 10 * 1024 * 1024
 _NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._/-]*")
-_INPUT = re.compile(r"input\.[a-z0-9]+")
+# The archived original (artifacts.py names it input.<detected extension>). An
+# upload without a name gives its Markdown the same stem: input.md is not it.
+_INPUT = re.compile(r"input\.(?!md$)[a-z0-9]+")
 _DOWNLOAD_RELEASES = "ocr.storage_download_releases"
 
 
@@ -425,6 +428,21 @@ class StorageBrowser:
                 _key(artifact["key"])
             except HTTPException as error:
                 raise _error(503, "storage_invalid_manifest") from error
+        # Infer older flags only for readers. Leave conditional writes unchanged.
+        warnings = manifest.get("warnings")
+        if (
+            metadata is None
+            and isinstance(warnings, list)
+            and partial_ocr(
+                (
+                    w["code"]
+                    for w in warnings
+                    if isinstance(w, dict) and isinstance(w.get("code"), str)
+                ),
+                failed_page=False,
+            )
+        ):
+            manifest["partial_ocr"] = True
         return manifest, len(body)
 
     def _list(self, client, prefix, after, maximum, check):

@@ -23,6 +23,8 @@ class _TextRun:
     start: int
     end: int
     html_text: str | None = None
+    # An image's original tag, written back whole so its file stays reachable.
+    markup: str | None = None
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,7 @@ class TableDocument:
     ignored_source_ranges: tuple[tuple[int, int], ...]
     markdown_alignment: tuple[str, ...] = ()
     _rows: tuple[tuple[TableCell, ...], ...] = field(init=False, repr=False)
+    _row_boundaries: frozenset[int] = field(init=False, repr=False)
     _headers: tuple[TableCell, ...] = field(init=False, repr=False)
     _cell_positions: Mapping[tuple[int, int], TableCell] = field(init=False, repr=False)
 
@@ -67,6 +70,11 @@ class TableDocument:
             rows[cell.row].append(cell)
         object.__setattr__(self, "_rows", tuple(tuple(row) for row in rows))
         object.__setattr__(
+            self,
+            "_row_boundaries",
+            frozenset({0, *(end for _, end in self.row_groups)}),
+        )
+        object.__setattr__(
             self, "_headers", tuple(cell for cell in self.cells if cell.header)
         )
         object.__setattr__(
@@ -74,6 +82,54 @@ class TableDocument:
             "_cell_positions",
             MappingProxyType({(cell.row, cell.column): cell for cell in self.cells}),
         )
+
+
+# A cell that is only an explicit page reference: "Pag. 10", "p. 3", "page 7",
+# "S. 12". A bare number is not one, nor a letter and a number ("P10", "S3"):
+# data tables are full of amounts and product codes. One-letter markers need
+# their full stop.
+PAGE_REFERENCE = re.compile(
+    r"(?:pag(?:ina|e)?\.?|pg\.?|pp\.|p\.|s\.|seite)\s*\d{1,4}", re.I
+)
+# Fewest page references that make a table an index rather than a stray cell.
+MIN_PAGE_REFERENCES = 3
+
+
+def _is_page_reference(cell: TableCell) -> bool:
+    return PAGE_REFERENCE.fullmatch(" ".join(cell.value.split())) is not None
+
+
+def is_page_index(table: TableDocument) -> bool:
+    """Whether ``table`` is a table of contents rather than a data table.
+
+    PP-DocLayoutV4 can read a summary page laid out in columns (Gazzetta
+    Ufficiale) as one table. It is one when it holds at least
+    ``MIN_PAGE_REFERENCES`` explicit page references and every non-empty
+    cell is a page reference, an entry immediately followed in its row by a
+    page reference, or a heading spanning more than one column. A single
+    data cell (a figure, a code, an unlabelled number) makes it a data table.
+    """
+    rows: dict[int, list[TableCell]] = {}
+    for cell in table.cells:
+        rows.setdefault(cell.row, []).append(cell)
+    references = 0
+    for row in rows.values():
+        cells = sorted(row, key=lambda cell: cell.column)
+        for position, cell in enumerate(cells):
+            if not cell.value.strip():
+                if any(run.markup is not None for run in cell.runs):
+                    return False  # A figure without a caption is still data.
+                continue
+            if _is_page_reference(cell):
+                references += 1
+                continue
+            following = cells[position + 1] if position + 1 < len(cells) else None
+            if following is not None and _is_page_reference(following):
+                continue
+            if cell.colspan > 1:
+                continue
+            return False
+    return references >= MIN_PAGE_REFERENCES
 
 
 @dataclass(frozen=True)
@@ -103,6 +159,10 @@ def _error(reason: str) -> None:
         "Table cannot be parsed without ambiguity.",
         details={"reason": reason},
     )
+
+
+# Alternative texts that say nothing about the figure (PaddleX writes "Image").
+GENERIC_ALTERNATIVES = frozenset({"", "image", "img", "figure", "picture", "photo"})
 
 
 class _TableParser(HTMLParser):
@@ -146,6 +206,20 @@ class _TableParser(HTMLParser):
                     start + len(self.get_starttag_text()),
                     "<br>",
                 )
+            )
+        elif tag == "img":
+            # PaddleOCR-VL 1.8 can place a cropped figure inside a table cell.
+            # Its alternative text, unless generic, is part of the cell's value;
+            # its tag is written back in the chunk (see _Renderer.value).
+            if self.cell is None:
+                _error("image_outside_cell")
+            start = self._source_offset()
+            markup = self.get_starttag_text()
+            alternative = " ".join((dict(attrs).get("alt") or "").split())
+            if alternative.casefold() in GENERIC_ALTERNATIVES:
+                alternative = ""
+            self.cell["runs"].append(
+                _TextRun(alternative, start, start + len(markup), markup=markup)
             )
         elif tag == "table":
             if self.seen:
@@ -265,7 +339,7 @@ class _TableParser(HTMLParser):
             _error("unsupported_markup")
 
     def handle_startendtag(self, tag: str, attrs) -> None:
-        if tag != "br":
+        if tag not in ("br", "img"):
             _error("self_closing_table_structure")
         self.handle_starttag(tag, attrs)
 
@@ -326,6 +400,11 @@ class _TableParser(HTMLParser):
 
     def unknown_decl(self, data: str) -> None:
         _error("unsupported_declaration")
+
+    def handle_comment(self, data: str) -> None:
+        # Python 3.14 reports an unknown marked section as a bogus comment.
+        if self.source.startswith("<![", self._source_offset()):
+            _error("malformed_marked_section")
 
 
 def _ignored_ranges(source: str, cells: tuple[TableCell, ...]) -> tuple:
@@ -559,12 +638,36 @@ class _Renderer:
         *,
         role: str = "table_cell",
         value_slice: tuple[int, int] | None = None,
+        use_image_alt: bool = False,
     ) -> None:
         """Render a decoded cell slice while preserving entity source ranges."""
-        begin, end = value_slice if value_slice is not None else (0, len(cell.value))
+        size = len(cell.value)
+        begin, end = value_slice if value_slice is not None else (0, size)
         offset = 0
+        written = False
         for run in cell.runs:
             next_offset = offset + len(run.text)
+            if (
+                run.markup is not None
+                and role == "table_cell"
+                and not (use_image_alt and run.text)
+            ):
+                # An image is written as its tag, which carries the figure's
+                # file, when the slice holds all its alternative text; with no
+                # text, when the slice holds its position. A slice through the
+                # alternative text writes that text alone, mapped to the tag.
+                whole = (
+                    begin <= offset and next_offset <= end
+                    if run.text
+                    else begin <= offset < end or offset == end == size
+                )
+                if whole:
+                    self.append(
+                        run.markup, cell=cell, start=run.start, end=run.end, role=role
+                    )
+                    written = True
+                    offset = next_offset
+                    continue
             left, right = max(begin, offset), min(end, next_offset)
             if left < right:
                 value = run.text[left - offset : right - offset]
@@ -592,7 +695,7 @@ class _Renderer:
                     role=role,
                 )
             offset = next_offset
-        if not cell.value:
+        if not cell.value and not written:
             self.append("", cell=cell, start=cell.start, end=cell.start, role=role)
 
     def headers(self, cells: tuple[TableCell, ...]) -> None:
@@ -635,8 +738,7 @@ def render_rows(
         raise ValueError("Unknown table header policy")
     if not 0 <= start < end <= table.row_count:
         raise ValueError("Invalid half-open table row range")
-    boundaries = {0, *(group_end for _, group_end in table.row_groups)}
-    if start not in boundaries or end not in boundaries:
+    if start not in table._row_boundaries or end not in table._row_boundaries:
         _error("row_range_splits_rowspan")
     declared = table._headers
     method = "declared" if declared and header_policy != "none" else header_policy
@@ -685,6 +787,7 @@ def render_cell(
     value_slice: tuple[int, int] | None,
     *,
     header_policy: str,
+    use_image_alt: bool = False,
 ) -> Rendered:
     """Render one cell or decoded value slice, with original grid coordinates."""
     if header_policy not in ("declared", "first_row", "none"):
@@ -721,5 +824,5 @@ def render_cell(
             and cell.column < header.column + header.colspan
         )
     )
-    renderer.value(cell, value_slice=value_slice)
+    renderer.value(cell, value_slice=value_slice, use_image_alt=use_image_alt)
     return renderer.finish()

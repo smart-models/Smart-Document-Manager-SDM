@@ -49,10 +49,96 @@ async def test_rag_tool_reuses_json_without_health_or_duplicate_text():
         assert len(calls) == 1
 
 
+async def test_stored_prefix_is_labeled_as_partial_after_explicit_acceptance():
+    prefix = "invoice.pdf__20261018T120000000000Z__job123AB/"
+    warnings = [
+        {
+            "code": "pages_truncated",
+            "message": "Only first page returned.",
+            "severity": "warning",
+            "details": {"max_pages": 1, "total_pages": 2},
+        }
+    ]
+    manifest = {"partial_ocr": True, "warnings": warnings}
+    rag = json.loads(json.dumps(RAG))
+    rag["chunks"][0]["document_context"]["scope"].update(
+        kind="page_prefix",
+        origin="accepted_upstream_truncation",
+        requested_max_pages=1,
+        total_pages=2,
+    )
+
+    def upstream(request):
+        if request.url.path == "/storage/archive":
+            return httpx.Response(
+                200, json={"prefix": prefix, "manifest": manifest, "files": []}
+            )
+        if request.url.path == "/storage/file":
+            return httpx.Response(200, json={**INPUT, "warnings": warnings})
+        assert request.url.path == "/chunk"
+        assert json.loads(request.content)["accept_truncated"] is True
+        return httpx.Response(200, json=rag)
+
+    async with harness(upstream) as (client, calls):
+        result = await client.call_tool(
+            "ocr_create_rag_chunks",
+            {
+                "params": {
+                    "source_key": prefix + "json_ocr.json",
+                    "accept_truncated": True,
+                    "options": {"max_tokens": 512},
+                }
+            },
+        )
+    assert not result.is_error and result.structured_content == rag
+    assert "Partial OCR" in result.content[0].text
+    assert "Complete RAG" not in result.content[0].text
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("numbers", [[1], [1, 3, 4], [1, 2, 2]])
+async def test_stored_parse_respects_manifest_page_count(numbers):
+    prefix = "parse/2026/10/18/" + "a" * 32 + "/"
+    pages = [{**INPUT["pages"][0], "page": number} for number in numbers]
+
+    def upstream(request):
+        if request.url.path == "/storage/archive":
+            return httpx.Response(
+                200,
+                json={
+                    "prefix": prefix,
+                    "manifest": {"pages": 3, "complete": True},
+                    "files": [],
+                },
+            )
+        if request.url.path == "/storage/file":
+            return httpx.Response(200, json={"pages": pages})
+        return httpx.Response(200, json=RAG)
+
+    async with harness(upstream) as (client, calls):
+        result = await client.call_tool(
+            "ocr_create_rag_chunks",
+            {
+                "params": {
+                    "source_key": prefix + "parsed.json",
+                    "options": {"max_tokens": 512},
+                }
+            },
+        )
+    assert result.is_error and "incomplete_ocr" in result.content[0].text
+    assert [call.url.path for call in calls] == ["/storage/archive", "/storage/file"]
+
+
 async def test_rag_tool_chunks_a_stored_parse_by_key_without_client_transfer():
     key = "invoice.pdf__20261018T120000000000Z__job123AB/json_ocr.json"
 
     def upstream(request):
+        if request.url.path == "/storage/archive":
+            prefix = key.rsplit("/", 1)[0] + "/"
+            assert request.url.params["prefix"] == prefix
+            return httpx.Response(
+                200, json={"prefix": prefix, "manifest": {}, "files": []}
+            )
         if request.url.path == "/storage/file":
             assert request.url.params["key"] == key
             assert request.url.params["preview"] == "false"
@@ -71,14 +157,18 @@ async def test_rag_tool_chunks_a_stored_parse_by_key_without_client_transfer():
         assert not result.is_error
         assert result.structured_content == RAG
         # The stored copy is fetched by the MCP itself; no health preflight.
-        assert [call.url.path for call in calls] == ["/storage/file", "/chunk"]
+        assert [call.url.path for call in calls] == [
+            "/storage/archive",
+            "/storage/file",
+            "/chunk",
+        ]
         refused = await client.call_tool(
             "ocr_create_rag_chunks",
             {"params": {"source_key": "x/document.md", "options": {"max_tokens": 512}}},
         )
         assert refused.is_error
         assert "json_ocr.json" in refused.content[0].text
-        assert len(calls) == 2
+        assert len(calls) == 3
 
 
 async def test_rag_budget_error_keeps_details_without_echoing_private_text():
@@ -117,6 +207,41 @@ async def test_rag_budget_error_keeps_details_without_echoing_private_text():
         assert error["details"]["conflicting_option"] == "preserve_tables"
         assert "private source text" not in result.content[0].text
         assert len(calls) == 1
+
+
+@pytest.mark.parametrize("fields", [[], ["diagnostics", "overflow"]])
+@pytest.mark.parametrize("scope", ["page_prefix", "complete_document"])
+async def test_projected_rag_reports_scope_without_requesting_extra_data(fields, scope):
+    chunk = RAG["chunks"][0]
+    output = {"chunks": [{k: chunk[k] for k in ["id", "text", "token_count", *fields]}]}
+
+    def upstream(request):
+        if request.url.path == "/health":
+            return httpx.Response(200, json=HEALTH)
+        assert request.url.path == "/parse/chunks"
+        assert set(json.loads(request.content)["options"]["metadata_fields"]) == set(
+            fields
+        )
+        return httpx.Response(200, json=output, headers={"X-OCR-Scope": scope})
+
+    async with harness(upstream) as (client, calls):
+        result = await client.call_tool(
+            "ocr_create_rag_chunks",
+            {
+                "params": {
+                    "image_base64": PNG,
+                    "max_pages": 1,
+                    "response_format": "json",
+                    "options": {"max_tokens": 512, "metadata_fields": fields},
+                }
+            },
+        )
+    assert not result.is_error and result.structured_content == output
+    summary = json.loads(result.content[0].text)
+    assert ("Partial OCR" in summary.get("scope", "")) == (scope == "page_prefix")
+    assert ("overflow_chunks" in summary) == bool(fields)
+    assert ("diagnostics" in summary) == bool(fields)
+    assert len(calls) == 2
 
 
 async def test_document_mode_preflights_once_and_uses_the_separate_chunk_timeout():

@@ -651,7 +651,7 @@
         <a class="button" href="#journey">Follow one document <span aria-hidden="true">↓</span></a>
         <a class="text-link" href="#explorer">Explore your setup <span aria-hidden="true">↗</span></a>
       </div>
-      <p class="hero-footnote"><span>Offline edition · v1.0.2</span><span>Illustrative examples · no live requests</span></p>
+      <p class="hero-footnote"><span>Offline edition · v1.1.0</span><span>Illustrative examples · no live requests</span></p>
     </div>
     <figure class="hero-figure">
       <div class="figure-head"><span>Three entry paths</span><span>Fig. 01</span></div>
@@ -768,7 +768,7 @@
           </div>
         </article>
         <article class="scene" id="scene-2" aria-labelledby="scene-title-2">
-          <div class="scene-copy"><span class="scene-number">03 / Find the regions</span><h3 id="scene-title-2">Layout detection<br>labels every block.</h3><p><code>PP-DocLayoutV3</code> scans each page image and returns labelled regions — text, titles, tables, figures, formulas, seals — each with a bounding box in raster pixels.</p><span class="owner">ocr-api · layout detection on the GPU, beside vLLM</span><div class="scene-takeaway">Blocks are a map of regions, not yet text. Recognition comes next.</div></div>
+          <div class="scene-copy"><span class="scene-number">03 / Find the regions</span><h3 id="scene-title-2">Layout detection<br>labels every block.</h3><p><code>PP-DocLayoutV4</code> scans each page image and returns labelled regions — text, titles, tables, figures, formulas, seals — each with a bounding box in raster pixels.</p><span class="owner">ocr-api · layout detection on the GPU, beside vLLM</span><div class="scene-takeaway">Blocks are a map of regions, not yet text. Recognition comes next.</div></div>
           <div class="scene-art">
             <div class="page-sketch" data-enter><div class="page-block"><b>b0</b><span>header</span><small>bbox · no order</small></div><div class="page-block"><b>b1</b><span>doc_title</span><small>bbox · order 1</small></div><div class="page-block"><b>b2</b><span>text</span><small>bbox · order 2</small></div><div class="page-block page-block--object"><b>b3</b><span>table + figure_title</span><small>bbox · no order</small></div><div class="page-block"><b>b4</b><span>text</span><small>bbox · order 3</small></div></div>
             <p class="art-note" data-enter>Illustrative labels. 25 block types exist; captions, headers and footers carry no <code>order</code>.</p>
@@ -777,7 +777,7 @@
         <article class="scene" id="scene-3" aria-labelledby="scene-title-3">
           <div class="scene-copy"><span class="scene-number">04 / Read each region</span><h3 id="scene-title-3">PaddleOCR-VL reads<br>block by block.</h3><p>The API crops each labelled region and sends it to <code>vllm-paddleocr</code>. Slot and memory budgets bound how many elements recognize at once; lanes bound parse concurrency.</p><span class="owner">vllm-paddleocr · GPU vision-language inference</span><div class="scene-takeaway">/ocr focused tasks share the same GPU under dedicated slot and memory budgets.</div></div>
           <div class="scene-art">
-            <div class="model-runtime" data-enter><span class="art-label">On your NVIDIA GPU</span><strong>PaddleOCR-VL-1.6</strong><span class="tag">served as PaddleOCR-VL-0.9B · vLLM 0.32.0 · :8080</span></div>
+            <div class="model-runtime" data-enter><span class="art-label">On your NVIDIA GPU</span><strong>PaddleOCR-VL-1.8</strong><span class="tag">served as PaddleOCR-VL-0.9B · vLLM 0.32.0 · :8080</span></div>
             <div class="signal-grid"><div class="signal-box" data-enter><h4>▤ Crops in</h4><div class="vector-cells" aria-hidden="true"></div><p>Labelled regions dispatched within lane and inflight budgets</p></div><div class="signal-box sparse" data-enter><h4>✎ Text out</h4><p>Markdown text, HTML tables with rowspan/colspan, LaTeX formulas, chart and seal descriptions — per block, with 413 (size or pixel budget), 429 (rate limit) and 503 (<code>shutting_down</code>, or <code>backend_unavailable</code> while the vLLM circuit breaker is open) pressure signals instead of unbounded queues.</p></div></div>
             <p class="art-note" data-enter>Admission defaults: 32 element slots, 512 MiB shared element memory.</p>
           </div>
@@ -812,7 +812,7 @@
       <p class="sr-only" id="tour-announcement" role="status"></p>
     </div>
     <div class="player-footnote"><span id="motion-note">You control the pace. Nothing plays automatically.</span><span>Illustrative workflow · no requests are sent</span></div>
-    <details class="read-story" id="read-story"><summary>Prefer to read? The pipeline in six sentences</summary><ol><li><strong>Submit.</strong> A document reaches <code>POST /parse</code> through the console, REST or an MCP tool — one endpoint, one contract.</li><li><strong>Validate.</strong> The API enforces byte, page and per-page pixel limits, converts Office files with LibreOffice and rasterizes PDF pages.</li><li><strong>Layout.</strong> PP-DocLayoutV3 labels every region with a type and a bounding box.</li><li><strong>Recognize.</strong> PaddleOCR-VL on the GPU reads each region under slot and memory budgets.</li><li><strong>Assemble.</strong> Content lands on blocks in block_id reading order, with Markdown and warnings.</li><li><strong>Deliver.</strong> JSON and Markdown return in the response; an optional S3 profile archives outputs, and /chunk builds RAG chunks later on CPU.</li></ol></details>
+    <details class="read-story" id="read-story"><summary>Prefer to read? The pipeline in six sentences</summary><ol><li><strong>Submit.</strong> A document reaches <code>POST /parse</code> through the console, REST or an MCP tool — one endpoint, one contract.</li><li><strong>Validate.</strong> The API enforces byte, page and per-page pixel limits, converts Office files with LibreOffice and rasterizes PDF pages.</li><li><strong>Layout.</strong> PP-DocLayoutV4 labels every region with a type and a bounding box.</li><li><strong>Recognize.</strong> PaddleOCR-VL on the GPU reads each region under slot and memory budgets.</li><li><strong>Assemble.</strong> Content lands on blocks in block_id reading order, with Markdown and warnings.</li><li><strong>Deliver.</strong> JSON and Markdown return in the response; an optional S3 profile archives outputs, and /chunk builds RAG chunks later on CPU.</li></ol></details>
   </section>
 </div>
 
@@ -834,7 +834,7 @@
         <span class="eyebrow">Container · vllm-paddleocr</span>
         <h3>vLLM · 8081 on the host</h3>
         <p>The GPU model server serves PaddleOCR-VL through an OpenAI-compatible API. Compose uses port 8080 internally; the host port exposes its API and docs.</p>
-        <div class="concept-example"><strong>NVIDIA GPU required</strong> · vLLM 0.32.0 · model revision pinned to <code>c5630aba</code>.</div>
+        <div class="concept-example"><strong>NVIDIA GPU required</strong> · vLLM 0.32.0 · model revision pinned to <code>104b2c07</code>.</div>
       </article>
       <article class="service--accent">
         <span class="eyebrow">Container · smart-document-mcp · service ocr-mcp</span>
@@ -945,7 +945,7 @@
         <p class="sr-only" id="setup-status" role="status"></p>
       </div>
     </div>
-    <div class="setup-footnotes"><p><strong>A GPU is required.</strong> <code>vllm-paddleocr</code> and the layout step in the <code>smart-document-manager</code> container both need a compatible NVIDIA GPU with at least 8 GB and a GPU-capable container runtime; there is no CPU fallback. Both share one GPU: GPU 0 unless <code>OCR_GPU_DEVICE</code> or <code>--gpu-device</code> selects another. /chunk runs on CPU but reuses existing parse JSON.</p><p><strong>First-run preparation needs downloads.</strong> Container images, dependencies and the pinned PaddleOCR-VL model weights must be available once; afterwards the stack runs without hosted inference.</p></div>
+    <div class="setup-footnotes"><p><strong>A GPU is required.</strong> <code>vllm-paddleocr</code> and the layout step in the <code>smart-document-manager</code> container share an NVIDIA GPU. Plan for at least 8 GB per card and a GPU-capable container runtime. vLLM requires compute capability 7.5 or higher. Check Paddle layout support on each card separately. The default pair shares GPU 0 unless <code>OCR_GPU_DEVICE</code> or <code>--gpu-device</code> selects another. The experimental group uses a GPU-free coordinator and one private HTTP worker and model per card. Each worker serves only its coordinator and calls its own model. Only the coordinator writes archives. The group needs all pairs ready at startup. Later a single surviving pair keeps inference available. Check <code>/stats</code> for capacity. The <code>/chunk</code> route processes existing parse JSON on CPU.</p><p><strong>First-run preparation needs downloads.</strong> Container images, dependencies and the pinned PaddleOCR-VL model weights must be available once; afterwards the stack runs without hosted inference.</p></div>
     <details class="boundary-details" id="private-network-boundary"><summary>What makes a private-network setup private?</summary><p>Keep the services on trusted infrastructure, control who can connect, and use an agent whose model and integrations fit that boundary. Every published host port binds to loopback by default; the published vLLM port (8081) serves its OpenAI-compatible API and metrics without bearer auth, so keep it on loopback.</p><p>MCP inbound tokens (<code>MCP_API_TOKENS</code>) are distinct from the API tokens (<code>OCR_SERVER_API_TOKENS</code>, also <code>token:label</code>), and the MCP server calls the API with its own service credential (<code>UPSTREAM_CLIENT_TOKEN</code>), which the API accepts automatically. Publishing a port beyond loopback is a deliberate deployment decision — follow the <a href="../ocr-mcp-server/README.md#configuration">MCP configuration reference</a> and the <a href="../scripts/README.md#configuration">launcher configuration reference</a> before exposing anything.</p></details>
   </div>
 </section>
@@ -1031,7 +1031,7 @@
       <article>
         <span class="eyebrow">Hardware calibration</span>
         <h3>Autotuning fingerprints</h3>
-        <p>Autotuning fingerprints include the runtime and model context. A vLLM version or hardware change invalidates the cached profile and triggers recalibration. Empty concurrency overrides preserve automatic selection. <code>OCR_AUTOTUNE</code> is <code>quick</code> by default; <code>full</code> runs the complete corpus, <code>off</code> skips calibration and keeps built-in defaults, and <code>OCR_AUTOTUNE_FORCE=true</code> discards the cached profile.</p>
+        <p>Autotuning fingerprints include the runtime and model context. A change in the vLLM version, hardware, <code>OCR_TABLE_REREAD</code> or <code>OCR_LAYOUT_RECTIFY</code> invalidates the cached profile and triggers recalibration when autotuning is enabled. Empty concurrency overrides preserve automatic selection. <code>OCR_AUTOTUNE</code> is <code>quick</code> by default; <code>full</code> runs the complete corpus, <code>off</code> skips calibration and keeps built-in defaults, and <code>OCR_AUTOTUNE_FORCE=true</code> discards the cached profile.</p>
       </article>
       <article>
         <span class="eyebrow">Deployment model</span>
@@ -1062,7 +1062,7 @@
         <details id="glossary-reading-order"><summary>What is reading order?</summary><p><code>block_id</code> is the reading order for every block, tables and captions included. <code>order</code> is null by label for captions, headers, footers and page numbers — never "unplaced". Do not rebuild order from coordinates.</p></details>
         <details id="glossary-chunk"><summary>What is a chunk?</summary><p>A token-bounded, section-aware unit built from parse JSON by the deterministic CPU chunker (<code>/chunk</code>, <code>/parse/chunks</code>). Same input plus same options gives byte-identical chunks with canonical hashes.</p></details>
         <details id="glossary-autotune"><summary>What is autotune?</summary><p>Pre-start calibration: <code>vllm-paddleocr</code> writes a hardware manifest, then <code>ocr-api</code> measures concurrency settings against quality and stability gates and persists a fingerprint-bound profile.</p></details>
-        <details id="glossary-tier"><summary>What is a GPU tier?</summary><p>The capacity band the Stage-1 entrypoint detects from VRAM and compute capability. It selects vLLM startup flags such as max sequences — 16 below 16 GiB, 32 from 16 GiB, 64 from 24 GiB — unless you override them.</p></details>
+        <details id="glossary-tier"><summary>What is a GPU tier?</summary><p>The capacity band the Stage-1 entrypoint detects from VRAM and compute capability. It selects vLLM startup flags such as max sequences — 16 below 16 GiB, 32 from 16 GiB, 64 from 24 GiB — unless you override them. The throughput objective can lower these limits according to free VRAM after reserving layout memory.</p></details>
         <details id="glossary-archive"><summary>What is the archive?</summary><p>The optional <code>storage</code> Compose profile: SeaweedFS S3 behind an nginx gateway, provisioned by a one-shot init with four least-privilege roles — writer, browser, reader, and an admin key the API never sees.</p></details>
         <details id="glossary-archive-only"><summary>What is archive-only mode?</summary><p>A launcher mode (<code>-ArchiveOnly</code> / <code>--archive-only</code>, or <code>OCR_ARCHIVE_ONLY=true</code>) that starts <code>ocr-api</code>, MCP and, with <code>COMPOSE_PROFILES=storage</code>, the storage profile without <code>vllm-paddleocr</code> or any GPU reservation, through the <code>compose.archive-only.yml</code> overlay. Stored archives stay readable through the console, <code>/storage/*</code> and the MCP storage tools; inference routes refuse with <code>503 ocr_disabled_archive_only</code>, autotune does not run and <code>/health</code> reports <code>vllm=disabled</code>, healthy once the archive bucket answers.</p></details>
       </dl>
@@ -1097,7 +1097,7 @@
       <details id="help-architecture-health">
         <summary>Which health result should I trust?</summary>
         <div class="detail-body">
-          <p>API health can return HTTP 200 while degraded. Check its response and model reachability. <code>mode=archive_only</code> with <code>vllm=disabled</code> is a healthy archive-only stack, not an outage: OCR is off by design and <code>ocr_enabled=false</code> says so. MCP listener health only proves a listening process; authenticated discovery is a separate check.</p>
+          <p>API health can return HTTP 200 while degraded. Check <code>status</code> and <code>ocr_enabled</code>. With <code>autotune.action=per_worker</code>, compare <code>gpu_workers_ready</code> with <code>gpu_workers_total</code> in <code>/stats</code> or <code>ocr_get_stats</code>. A ready worker can also be busy. <code>mode=archive_only</code> with <code>vllm=disabled</code> is a healthy archive-only stack, not an outage: OCR is off by design and <code>ocr_enabled=false</code> says so. MCP listener health only proves a listening process; authenticated discovery is a separate check.</p>
         </div>
       </details>
       <details id="help-architecture-ocr">
@@ -1169,8 +1169,9 @@
     </div>
   </div>
 </section>
+<aside class="wrap"><h2>Experimental CPU mode</h2><p>The API runs layout on CPU and calls a private llama.cpp server. CPU autotune is disabled. Read backend_status for reachability. If unavailable, check the model service and its alias before resuming OCR.</p></aside>
 </main>
-<footer class="site-footer"><div class="wrap footer-inner"><span>Smart Document Manager <span aria-hidden="true">/</span> Guide <span aria-hidden="true">·</span> v1.0.2</span><nav class="footer-links" aria-label="Footer"><a href="getting-started.html">Getting started</a><a href="cli.html">CLI</a><a href="environment.html">Environment</a><a href="architecture.html">Architecture</a><a href="document-pipeline.html">Document pipeline</a><a href="rag-chunking.html">RAG chunking</a><a href="#top">Back to top ↑</a></nav></div></footer>
+<footer class="site-footer"><div class="wrap footer-inner"><span>Smart Document Manager <span aria-hidden="true">/</span> Guide <span aria-hidden="true">·</span> v1.1.0</span><nav class="footer-links" aria-label="Footer"><a href="getting-started.html">Getting started</a><a href="cli.html">CLI</a><a href="environment.html">Environment</a><a href="architecture.html">Architecture</a><a href="document-pipeline.html">Document pipeline</a><a href="rag-chunking.html">RAG chunking</a><a href="#top">Back to top ↑</a></nav></div></footer>
 <script>
     (() => {
       const shell = document.getElementById('shell-choice');

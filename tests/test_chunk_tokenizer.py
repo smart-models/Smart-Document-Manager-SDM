@@ -8,12 +8,12 @@ import pytest
 from ocrserver.chunking.errors import ChunkError
 from ocrserver.chunking.tokenizer import PaddleTokenizer
 
-COMMIT = "c5630abae1d940eafe0697512a0325494b02ab42"
-REPO = "PaddlePaddle/PaddleOCR-VL-1.6"
+COMMIT = "104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5"
+REPO = "PaddlePaddle/PaddleOCR-VL-1.8"
 
 
 def cache_file(root: Path) -> Path:
-    path = root / "hub" / "models--PaddlePaddle--PaddleOCR-VL-1.6"
+    path = root / "hub" / f"models--{REPO.replace('/', '--')}"
     snapshot = path / "snapshots" / COMMIT
     snapshot.mkdir(parents=True)
     (snapshot / "tokenizer.json").write_text("{}", encoding="utf-8")
@@ -107,3 +107,84 @@ def test_incompatible_or_path_shaped_labels_are_rejected(tmp_path, label):
     with pytest.raises(ChunkError) as raised:
         tokenizer.assert_compatible(label)
     assert raised.value.code == "tokenizer_mismatch"
+
+
+# Another pinned repository whose tokenizer.json may be byte-identical to the
+# local one (PaddleOCR-VL 1.8 and 1.6 share the same file).
+OTHER_REPO = "PaddlePaddle/PaddleOCR-VL-1.6"
+OTHER_COMMIT = "c5630abae1d940eafe0697512a0325494b02ab42"
+# SHA-256 of the "{}" tokenizer.json written by cache_file.
+LOCAL_SHA = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+KNOWN_TABLE = "ocrserver.chunking.tokenizer.KNOWN_TOKENIZER_SHA256"
+
+
+def _local_tokenizer(root):
+    """A loaded local tokenizer for REPO@COMMIT backed by cache_file."""
+    cache_file(root)
+    return PaddleTokenizer(str(root), COMMIT, loader=lambda _: UnicodeTokenizer())
+
+
+def test_known_pinned_label_of_another_repo_is_accepted_when_hashes_match(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(KNOWN_TABLE, {(OTHER_REPO, OTHER_COMMIT): LOCAL_SHA})
+    _local_tokenizer(tmp_path).assert_compatible(f"{OTHER_REPO}@{OTHER_COMMIT}")
+
+
+def test_known_pinned_label_of_another_repo_is_rejected_when_hashes_differ(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(KNOWN_TABLE, {(OTHER_REPO, OTHER_COMMIT): "0" * 64})
+    with pytest.raises(ChunkError) as raised:
+        _local_tokenizer(tmp_path).assert_compatible(f"{OTHER_REPO}@{OTHER_COMMIT}")
+    assert raised.value.code == "tokenizer_mismatch"
+
+
+def test_branch_label_of_another_repo_is_rejected(tmp_path, monkeypatch):
+    monkeypatch.setattr(KNOWN_TABLE, {(OTHER_REPO, OTHER_COMMIT): LOCAL_SHA})
+    with pytest.raises(ChunkError) as raised:
+        _local_tokenizer(tmp_path).assert_compatible(f"{OTHER_REPO}@main")
+    assert raised.value.code == "tokenizer_mismatch"
+
+
+def test_unknown_pinned_label_of_another_repo_is_rejected(tmp_path, monkeypatch):
+    monkeypatch.setattr(KNOWN_TABLE, {})
+    with pytest.raises(ChunkError) as raised:
+        _local_tokenizer(tmp_path).assert_compatible(f"{OTHER_REPO}@{OTHER_COMMIT}")
+    assert raised.value.code == "tokenizer_mismatch"
+
+
+def test_known_tokenizer_table_pins_one_hash_for_both_revisions():
+    from ocrserver.token_count import KNOWN_TOKENIZER_SHA256
+
+    assert set(KNOWN_TOKENIZER_SHA256) == {
+        ("PaddlePaddle/PaddleOCR-VL-1.6", "c5630abae1d940eafe0697512a0325494b02ab42"),
+        ("PaddlePaddle/PaddleOCR-VL-1.8", "104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5"),
+    }
+    assert set(KNOWN_TOKENIZER_SHA256.values()) == {
+        "c8a215a59183d0d0781adc33bacd3ce6162716f7fd568fb30234a74d69803a7d"
+    }
+
+
+def test_archive_only_host_with_only_the_previous_model_cached_still_chunks(
+    tmp_path, monkeypatch
+):
+    # An upgraded host started archive-only never downloads 1.8; its cache holds
+    # the 1.6 snapshot, whose tokenizer.json is the same file. Counts work and
+    # the identity stays the configured 1.8 commit.
+    old = tmp_path / "hub" / f"models--{OTHER_REPO.replace('/', '--')}"
+    snapshot = old / "snapshots" / OTHER_COMMIT
+    snapshot.mkdir(parents=True)
+    (snapshot / "tokenizer.json").write_text("{}", encoding="utf-8")
+    table = {(OTHER_REPO, OTHER_COMMIT): LOCAL_SHA, (REPO, COMMIT): LOCAL_SHA}
+    monkeypatch.setattr(KNOWN_TABLE, table)
+    monkeypatch.setattr("ocrserver.token_count.KNOWN_TOKENIZER_SHA256", table)
+
+    tokenizer = PaddleTokenizer(
+        str(tmp_path), COMMIT, loader=lambda _: UnicodeTokenizer()
+    )
+
+    assert tokenizer.count("abc") == 3
+    assert tokenizer.identity["repo"] == REPO
+    assert tokenizer.identity["revision"] == COMMIT
+    assert tokenizer.identity["sha256"] == LOCAL_SHA

@@ -93,6 +93,7 @@ jobs:
           --require dependency-audit.log
           --require dependency-audit.json
           --require sbom/app-py311-linux.cdx.json
+          --require sbom/cpu-py311-linux.cdx.json
           --require sbom/mcp-py311-linux.cdx.json
           --require sbom/vllm-py312-linux.cdx.json
       - name: Upload release evidence

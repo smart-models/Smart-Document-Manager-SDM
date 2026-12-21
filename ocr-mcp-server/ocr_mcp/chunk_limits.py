@@ -42,7 +42,7 @@ def check_arguments(params, settings, route, *, prepared=None):
         )
 
 
-def rag_result(payload, presentation, settings, route, flagged=None):
+def rag_result(payload, presentation, settings, route, flagged=None, *, prefix=False):
     """Build a bounded summary alongside the complete structured RAG payload.
 
     Measure the serialized MCP result including server metadata. Raise a local
@@ -54,10 +54,17 @@ def rag_result(payload, presentation, settings, route, flagged=None):
     summary = {
         "chunks": len(payload["chunks"]),
         "tokens": sum(chunk["token_count"] for chunk in payload["chunks"]),
-        "overflow_chunks": sum(chunk["overflow"] for chunk in payload["chunks"]),
-        "diagnostics": sum(len(chunk["diagnostics"]) for chunk in payload["chunks"]),
-        "data": "Complete RAG JSON is in structured content.",
+        "data": "RAG JSON is in structured content.",
     }
+    chunks = payload["chunks"]
+    if all("overflow" in chunk for chunk in chunks):
+        summary["overflow_chunks"] = sum(chunk["overflow"] for chunk in chunks)
+    if all("diagnostics" in chunk for chunk in chunks):
+        summary["diagnostics"] = sum(len(chunk["diagnostics"]) for chunk in chunks)
+    if prefix:
+        summary["scope"] = (
+            "Partial OCR (page_prefix). Do not index as a complete document."
+        )
     named = {
         name: pages_text(pages) for name, pages in (flagged or {}).items() if pages
     }

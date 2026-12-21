@@ -28,6 +28,7 @@ back into existing Dockerfiles as constraints. vLLM has its own Python version.
 | Path | Role | Change it when |
 |---|---|---|
 | `api.txt` | API direct pins | API runtime dependencies change |
+| `api-cpu.txt` | Linux x86-64 Python dependencies for `ocr-api-cpu` and `cpu-trial` in `Dockerfile.cpu` | Requalifying the isolated [CPU trial](../benchmarks/README.md#cpu-qualification-on-linux-x86-64) |
 | `../ocr-mcp-server/pyproject.toml` | MCP runtime/build dependencies | MCP dependencies change |
 | `test.txt` | Lightweight API/MCP test dependencies | Test imports or duplicated runtime pins change |
 | `benchmark.txt` | Host-only dataset downloader | Benchmark dataset tooling changes |
@@ -104,6 +105,34 @@ remain actionable. Current rationale and expiring decisions live in
 
 ## Recipes
 
+### Experimental CPU images
+
+Build both targets from the repository root. These local tags keep the NVIDIA
+images intact. Qualification on hardware without NVIDIA is pending.
+
+```text
+docker build -f Dockerfile.cpu --target ocr-api-cpu -t ocr-api:cpu .
+docker build -f Dockerfile.cpu --target cpu-server -t ocr-cpu-vl:latest .
+docker run --rm --pull=never --network=none --read-only --cap-drop=ALL ocr-api:cpu python -m cpu.assets verify --target api
+docker run --rm --pull=never --network=none --read-only --cap-drop=ALL ocr-cpu-vl:latest python -c "from cpu_server import ROOT, server_assets, verify; verify(ROOT, server_assets())"
+```
+
+The API and storage bootstrap share the first image. Capture the CPU Python
+inventory from that image. Its build verifies the pinned PaddlePaddle CPU wheel
+and installs LibreOffice and fonts. Only the layout model and tokenizer belong
+in its model directory. The native recognizer is confined to `cpu-trial`.
+
+The private server uses llama.cpp built from a checksum-pinned archive with
+OpenBLAS and the fast vision patch. The `cpu-control` target retains the
+unmodified control for the benchmark recipes. The integrated `cpu-server`
+uses the embedded chat template and an expanded projector. The build checks
+the upstream hashes in [models.json](../cpu/models.json) before changing
+the image pixel ceiling. Both build and startup check the resulting projector
+against the digest in [cpu_server.py](../cpu_server.py). A new llama.cpp
+revision, patch, model or projector needs a fresh qualification run.
+
+### Image inventory and runtime checks
+
 **Refresh an inventory:** build and verify the target image, record its image ID
 with `docker image inspect <image> --format '{{.Id}}'`, then obtain distributions
 using a temporary container with `--rm --pull=never --network=none --read-only
@@ -124,6 +153,18 @@ Run the read-only checks and OSV audit. Do not hand-edit installed versions to
 make an advisory disappear. A security-policy change requires a real rebuild.
 An image with a triage decision also requires a fresh applicability review and
 updated image identity; copying a prior decision is not acceptance.
+
+**Check the PaddleX internals after a PaddleOCR or PaddleX change:** two modules
+rely on PaddleX internals (`ocrserver/page_geometry.py`, `ocrserver/layout_filter.py`)
+and their tests skip without `paddlex`, in CI too. After rebuilding `ocr-api`,
+run them inside the image (Git Bash: prefix `MSYS_NO_PATHCONV=1`):
+
+```bash
+docker run --rm -v ocr-paddlex-cache:/home/appuser/.paddlex:ro   -v "$PWD/ocrserver:/app/ocrserver:ro" -v "$PWD/tests:/app/tests:ro"   -v "$PWD/pyproject.toml:/app/pyproject.toml:ro" -w /app --entrypoint sh ocr-api:latest   -c "pip install -q --target /tmp/pt pytest pytest-asyncio && PYTHONPATH=/tmp/pt:/app       python -m pytest -q tests/test_page_geometry.py tests/test_layout_filter_paddlex.py"
+```
+
+Every test must pass, none may be skipped: a failure means PaddleX moved a crop,
+rectification or overlap-filter detail SDM replays.
 
 **Apply a security policy:** add an exact version with advisory context to
 `security-constraints.txt`, update the owning build dependencies, rebuild and
@@ -148,6 +189,14 @@ Run the actual network audit separately; local parser tests do not prove it is c
 | Vulnerabilities found | Update affected dependencies/image; rebuild and retest |
 | OSV unavailable | Retry deliberately; do not classify the audit as clean |
 | New snapshot lacks a release SBOM | Update release workflow required evidence with the inventory |
+
+The optional [vLLM 0.33.0 recipe](../Dockerfile.vllm-033) is an isolated
+Linux AMD64 experiment. [Pinned inputs](../benchmarks/gpu/vllm-033.json)
+identify the upstream index and platform manifest. The experiment replaces
+only the NCCL compatibility pin in its temporary copy of the requirements.
+Torch 2.14.0+cu130 requires NCCL 2.30.7. Production 0.32 keeps 2.29.7.
+Keep the other security fixes and run `pip check` in the built image. Recapture inventories,
+review audit findings and complete GPU qualification before any promotion.
 
 ## Invariants
 

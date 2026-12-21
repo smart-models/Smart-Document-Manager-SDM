@@ -103,3 +103,19 @@ def test_launcher_uses_resolved_port_and_leaves_time_for_worker_drain(monkeypatc
     assert autotune_entrypoint.main() == 0
     assert captured[captured.index("--port") + 1] == "8020"
     assert captured[captured.index("--timeout-graceful-shutdown") + 1] == "10"
+
+
+@pytest.mark.parametrize("raw", ["auto", "on", "off"])
+def test_layout_rectify_accepts_its_three_modes(raw):
+    assert load_settings({"OCR_LAYOUT_RECTIFY": raw}, None).layout_rectify == raw
+
+
+@pytest.mark.parametrize("raw", ["yes", "AUTO ", "true"])
+def test_layout_rectify_rejects_other_values(raw):
+    with pytest.raises(ValueError, match="OCR_LAYOUT_RECTIFY"):
+        load_settings({"OCR_LAYOUT_RECTIFY": raw}, None)
+
+
+def test_layout_rectify_defaults_to_off():
+    assert Settings().layout_rectify == "off"
+    assert load_settings({"OCR_LAYOUT_RECTIFY": ""}, None).layout_rectify == "off"

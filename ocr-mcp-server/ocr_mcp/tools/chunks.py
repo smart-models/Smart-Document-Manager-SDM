@@ -8,7 +8,7 @@ from mcp.server import MCPServer
 
 from ocr_mcp.chunk_limits import check_arguments, rag_result
 from ocr_mcp.errors import ToolError, error_result
-from ocr_mcp.formatting import flagged_pages
+from ocr_mcp.formatting import flagged_pages, partial_reasons
 from ocr_mcp.inputs import prepare_source
 from ocr_mcp.rag_contract import CreateRagChunksInput, RagToolResult
 from ocr_mcp.responses import validate_payload
@@ -17,7 +17,7 @@ from ocr_mcp.tools.health import require_healthy
 STORED_PARSE_NAMES = ("json_ocr.json", "parsed.json")
 
 
-async def _stored_parse(key, ctx):
+async def _stored_parse(key, ctx, accept_truncated):
     """Fetch an archived parse so it never travels through the client's output.
 
     A model that must retype a parse drops fields and changes characters; the
@@ -25,6 +25,17 @@ async def _stored_parse(key, ctx):
     """
     if key.rsplit("/", 1)[-1] not in STORED_PARSE_NAMES:
         raise ToolError("source_key must name a stored json_ocr.json or parsed.json.")
+    archive = await ctx.client.request(
+        "GET",
+        "/storage/archive",
+        params={"prefix": key.rpartition("/")[0] + "/"},
+        budget=ctx.settings.storage_timeout,
+    )
+    reasons = partial_reasons(archive["manifest"])
+    if reasons and not (accept_truncated and reasons == {"pages_truncated"}):
+        raise ToolError(
+            "incomplete_ocr: Partial OCR in archive: " + ", ".join(sorted(reasons))
+        )
     response = await ctx.client.binary_request(
         "GET",
         "/storage/file",
@@ -33,9 +44,32 @@ async def _stored_parse(key, ctx):
         recovery="GET /storage/file?" + urlencode({"key": key, "preview": "false"}),
     )
     try:
-        return json.loads(response.content)
+        document = json.loads(response.content)
     except ValueError as error:
         raise ToolError("source_key does not hold valid JSON.") from error
+    expected = archive["manifest"].get("pages")
+    if type(expected) is int and expected > 0:
+        pages = document.get("pages") if isinstance(document, dict) else None
+        numbers = {
+            page["page"]
+            for page in (pages if isinstance(pages, list) else [])
+            if isinstance(page, dict) and type(page.get("page")) is int
+        }
+        if (
+            not isinstance(pages, list)
+            or len(pages) != expected
+            or len(numbers) != expected
+            or min(numbers) != 1
+            or max(numbers) != expected
+        ):
+            raise ToolError("incomplete_ocr: Stored pages do not match the manifest.")
+    if reasons and (
+        not isinstance(document, dict) or partial_reasons(document) != reasons
+    ):
+        raise ToolError(
+            "incomplete_ocr: Stored parse does not confirm the page prefix."
+        )
+    return document
 
 
 async def _body(params, ctx):
@@ -77,7 +111,7 @@ async def _body(params, ctx):
         document = (
             params.parsed_document
             if parsed
-            else await _stored_parse(params.source_key, ctx)
+            else await _stored_parse(params.source_key, ctx, params.accept_truncated)
         )
         body.update(parsed_document=document, accept_truncated=params.accept_truncated)
         return "/chunk", body
@@ -127,7 +161,9 @@ def register(mcp: MCPServer, ctx) -> None:
                 metadata_fields optionally selects exported metadata; id, text,
                 and token_count are always emitted.
                 source_id/lang: optional caller metadata, never inferred.
-                accept_truncated: parsed JSON only, false by default.
+                accept_truncated: parsed JSON only, false by default. Accepts
+                    a page prefix only. The MCP checks archived sources against
+                    their manifest. Generation gaps still fail with incomplete_ocr.
                 max_pages/dpi: document source only. response_format: markdown
                 or json summary; complete data appears only in structured content.
 
@@ -172,14 +208,24 @@ def register(mcp: MCPServer, ctx) -> None:
             check_arguments(params, ctx.settings, path, prepared=body)
             if path == "/parse/chunks":
                 await require_healthy(ctx)
-            payload = await ctx.client.chunk_request(path, json=body)
+            payload, scope = await ctx.client.chunk_request(path, json=body)
             validate_payload(payload, path)
             parsed = body.get("parsed_document")
             flagged = flagged_pages(
                 parsed.get("warnings") if isinstance(parsed, dict) else None
             )
+            chunks = payload["chunks"]
+            context = chunks[0].get("document_context", {}) if chunks else {}
+            prefix = "page_prefix" in (scope, context.get("scope", {}).get("kind"))
+            if not context and isinstance(parsed, dict):
+                prefix = "pages_truncated" in partial_reasons(parsed)
             return rag_result(
-                payload, params.response_format, ctx.settings, path, flagged
+                payload,
+                params.response_format,
+                ctx.settings,
+                path,
+                flagged,
+                prefix=prefix,
             )
         except Exception as exc:
             return error_result(exc)

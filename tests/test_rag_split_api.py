@@ -3,7 +3,6 @@
 import asyncio
 import hashlib
 import json
-import os
 import time
 import uuid
 from datetime import UTC, datetime
@@ -117,10 +116,9 @@ BENCH_TEXT = "parola di prova " * 20_000
 
 
 @pytest.fixture
-def client_for_benchmark():
+def client_for_benchmark(paddle_cache_dir):
     """An HTTP client with a real-tokenizer browser, or a skip without the cache."""
-    cache_dir = os.environ.get("OCR_HF_CACHE_DIR", Settings().hf_cache_dir)
-    settings = configured(api_tokens="api-secret:test", hf_cache_dir=cache_dir)
+    settings = configured(api_tokens="api-secret:test", hf_cache_dir=paddle_cache_dir)
     source = {
         "metadata": {"document": "default"},
         "chunks": [{"id": 1, "text": BENCH_TEXT, "token_count": 100_000, "page": 1}],
@@ -141,10 +139,8 @@ def client_for_benchmark():
     try:
         counter = browser._rag_counter()
         counter.count("warm up")  # forces the real cache load
-    except HTTPException as error:
+    except HTTPException:
         asyncio.run(browser.close())
-        if error.status_code == 503:
-            pytest.skip("real tokenizer cache is not available")
         raise
     app = create_app(
         settings, FakePipeline(), FakeRecognizer(), storage_browser=browser

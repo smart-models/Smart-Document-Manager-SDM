@@ -14,6 +14,7 @@ from starlette.datastructures import UploadFile
 from ..schemas import ChunkRequest, ParseChunksJsonRequest, RagResponse
 from .canonical import canonical_bytes
 from .errors import ChunkError
+from .structure import _scope
 
 _ERROR_RESPONSES = {
     413: {"description": "Input, output or deterministic work limit exceeded."},
@@ -262,7 +263,10 @@ def register_chunk_routes(
             ) from None
         except (ValueError, TypeError):
             raise HTTPException(422, detail={"code": "invalid_json_body"}) from None
-        result = await _run_connected(request, runtime.run(model.model_dump()))
+        body = model.model_dump()
+        parsed = body["parsed_document"]
+        _scope(parsed["pages"], parsed["warnings"], model.accept_truncated, None)
+        result = await _run_connected(request, runtime.run(body))
         return Response(canonical_bytes(result), media_type="application/json")
 
     @app.post(
@@ -277,7 +281,8 @@ def register_chunk_routes(
 
         Enforce runtime page/token limits before inference and reject implicit
         truncation. Preserve explicit scope and exact canonical chunk bytes when
-        passing the successful result to best-effort archival.
+        passing the successful result to best-effort archival. X-OCR-Scope
+        reports page_prefix or complete_document even with metadata projection.
         """
         try:
             model, file_bytes = await _parse_upload(request, settings)
@@ -350,12 +355,12 @@ def register_chunk_routes(
         scope = {
             "kind": "page_prefix" if truncation else "complete_document",
             "origin": "explicit_max_pages" if truncation else "full_parse",
-            "selected_pages": [page["page"] for page in structured["pages"]],
             "requested_max_pages": model.max_pages,
             "total_pages": (truncation.get("details") or {}).get("total_pages")
             if truncation
             else len(structured["pages"]),
         }
+        scope = _scope(structured["pages"], structured["warnings"], False, scope)
         body = {
             "parsed_document": structured,
             "options": model.options.model_dump(),
@@ -374,6 +379,7 @@ def register_chunk_routes(
             )
         result_bytes = canonical_bytes(result)
         response = Response(result_bytes, media_type="application/json")
+        response.headers["X-OCR-Scope"] = scope["kind"]
         await archive(
             capture,
             result,

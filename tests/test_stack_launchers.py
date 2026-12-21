@@ -1,8 +1,10 @@
 """Real launchers tested against isolated Docker fakes; no GPU or local .env."""
 
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 
 import pytest
 
@@ -21,9 +23,45 @@ def launcher(request):
 
 
 @pytest.fixture
-def stub(tmp_path):
+def stub(tmp_path, monkeypatch):
+    # Keep persistent project state and device discovery isolated from the host.
+    for name in (
+        "OCR_GPU_DEVICE",
+        "OCR_GPU_DEVICES",
+        "COMPOSE_PROJECT_NAME",
+        "OCR_CPU_ONLY",
+        "OCR_ARCHIVE_ONLY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    repo = tmp_path / "test repo"
+    repo.mkdir()
+    for name in (
+        "stack.ps1",
+        "stack.sh",
+        "compose.yml",
+        "compose.archive-only.yml",
+        "compose.cpu.yml",
+        ".env.example",
+    ):
+        shutil.copyfile(support.REPOSITORY_ROOT / name, repo / name)
+    (repo / "scripts").mkdir()
+    for script in (support.REPOSITORY_ROOT / "scripts").glob("*.py"):
+        shutil.copyfile(script, repo / "scripts" / script.name)
+    monkeypatch.setattr(support, "STACK_SH", repo / "stack.sh")
+    monkeypatch.setattr(support, "STACK_PS1", repo / "stack.ps1")
+    stub_dir = support.write_docker_stub(tmp_path / "bin")
+    response = (
+        "0, GPU-00000000-0000-0000-0000-000000000000\n"
+        "2, GPU-22222222-2222-2222-2222-222222222222\n"
+    )
+    sh = stub_dir / "nvidia-smi"
+    sh.write_text("#!/bin/sh\ncat <<EOF\n" + response + "EOF\n", newline="\n")
+    sh.chmod(0o755)
+    (stub_dir / "nvidia-smi.cmd").write_text(
+        "@echo off\n" + "".join(f"echo {line}\n" for line in response.splitlines())
+    )
     return {
-        "stub_dir": support.write_docker_stub(tmp_path / "bin"),
+        "stub_dir": stub_dir,
         "log_path": tmp_path / "docker.log",
         "env": support.write_stub_answers(tmp_path / "answers with spaces"),
     }
@@ -54,6 +92,12 @@ def test_verify_does_not_need_daemon_and_never_sends_tokens_on_argv(launcher, st
         ["status", "--no-build"],
         ["up", "--wait-timeout", "0"],
         ["up", "--gpu-device", "x"],
+        ["up", "--gpu-devices", "1,1"],
+        ["up", "--gpu-devices", "0,2", "--gpu-device", "1"],
+        ["restart", "--gpu-devices", "0,2"],
+        ["restart", "--cpu-only"],
+        ["down", "--cpu-only"],
+        ["up", "--cpu-only", "--archive-only"],
         ["build", "--gpu-device", "1"],
         ["up", "--archive-only", "--gpu-device", "1"],
         ["status", "--archive-only"],
@@ -78,6 +122,114 @@ def test_failed_preflight_prevents_build_and_up(launcher, stub):
     assert not any(
         " build " in f" {line} " or " up " in f" {line} " for line in result.invocations
     )
+
+
+def test_gpu_group_dry_run_and_process_precedence(launcher, stub):
+    env_file = Path(stub["env"]["STACK_STUB_ENVIRONMENT_FILE"])
+    with env_file.open("a", encoding="utf-8") as handle:
+        handle.write("OCR_GPU_DEVICE=1\n")
+    stub["env"]["OCR_GPU_DEVICES"] = "2,0"
+    result = launcher(["up", "--dry-run"], **stub)
+    assert result.returncode == 0, result.stderr
+    assert "ocr-worker-g2" in result.stdout and "ocr-worker-g1" not in result.stdout
+    result = launcher(["up", "--gpu-device", "1", "--dry-run"], **stub)
+    assert result.returncode == 0 and "ocr-worker" not in result.stdout
+    assert "NVIDIA GPU 1" in result.stderr
+    result = launcher(["verify", "--gpu-devices=0,2", "--dry-run"], **stub)
+    assert result.returncode == 0, result.stderr
+    assert not (support.STACK_SH.parent / ".sdm-gpu").exists()
+
+
+def test_gpu_missing_index_blocks_mutation(launcher, stub):
+    result = launcher(["up", "--gpu-devices", "0,3", "--skip-verify"], **stub)
+    assert result.returncode == 2, result.stderr
+    assert "GPU 3" in result.stderr
+    assert not any(
+        any(f" {verb} " in f" {line} " for verb in ("up", "stop", "build", "rm"))
+        for line in result.invocations
+    )
+
+
+def test_gpu_group_recovery_uses_the_active_selection(launcher, stub, tmp_path):
+    secret = tmp_path / "secret"
+    secret.write_text("private-worker-secret\n", encoding="ascii")
+    secret.chmod(0o600)
+    if os.name == "posix" and secret.stat().st_uid != 1000:
+        # CI runners need not own UID 1000. Simulate only the bind owner's
+        # UID in this temporary launcher's copy, retaining permission checks.
+        verifier = support.STACK_SH.parent / "scripts" / "verify_token_config.py"
+        with verifier.open("a", encoding="utf-8") as handle:
+            handle.write(
+                """
+import stat
+check_permissions = _private_posix
+def _private_posix(mode):
+    fields = list(mode)
+    fields[stat.ST_UID] = 1000
+    return check_permissions(os.stat_result(fields))
+"""
+            )
+    with Path(stub["env"]["STACK_STUB_ENVIRONMENT_FILE"]).open("a") as handle:
+        handle.write(f"OCR_GPU_INTERNAL_SECRET_FILE={secret}\n")
+    result = launcher(["up", "--gpu-devices", "0,2", "--skip-verify"], **stub)
+    assert result.returncode == 0, result.stderr
+    assert any("ocr-worker-g0 ocr-worker-g2" in line for line in result.invocations)
+    state = (
+        support.STACK_SH.parent
+        / ".sdm-gpu"
+        / "projects"
+        / "smart-document-manager.json"
+    )
+    assert json.loads(state.read_text())["devices"] == [0, 2]
+    assert "fake-" not in state.read_text()
+    with Path(stub["env"]["STACK_STUB_ENVIRONMENT_FILE"]).open("a") as handle:
+        handle.write("OCR_GPU_DEVICES=1,3\nOCR_ARCHIVE_ONLY=true\n")
+    for command in ("restart", "status", "logs", "down"):
+        result = launcher([command], **stub)
+        assert result.returncode == 0, result.stderr
+        assert any("smart-document-manager.yml" in line for line in result.invocations)
+        if command == "restart":
+            assert any("ocr-worker-g2" in line for line in result.invocations)
+    assert not state.exists()
+
+
+def test_down_uses_explicit_env_project_without_touching_override_map(launcher, stub):
+    env_file = Path(stub["env"]["STACK_STUB_ENVIRONMENT_FILE"])
+    with env_file.open("a", encoding="utf-8") as handle:
+        handle.write("COMPOSE_PROJECT_NAME=overrides\n")
+    root = support.STACK_SH.parent / ".sdm-gpu"
+    (root / "projects").mkdir(parents=True)
+    limits = root / "overrides.json"
+    limits.write_text("{}")
+    active = root / "projects" / "overrides.yml"
+    active.write_text("services: {}\n")
+    result = launcher(["down", "--env-file", str(env_file)], **stub)
+    assert result.returncode == 0, result.stderr
+    assert any("overrides.yml" in line for line in result.invocations)
+    assert limits.exists() and not active.exists()
+
+
+def test_gpu_group_requires_private_secret_even_when_skipping_verify(launcher, stub):
+    result = launcher(["up", "--gpu-devices", "0,2", "--skip-verify"], **stub)
+    assert result.returncode == 2, result.stderr
+    assert "OCR_GPU_INTERNAL_SECRET_FILE" in result.stderr
+    assert not any(" build " in f" {line} " for line in result.invocations)
+
+
+def test_gpu_group_config_and_verify_stay_offline(launcher, stub):
+    # Neither GPU exists in the stub inventory and the daemon is unreachable.
+    stub["env"]["STACK_STUB_INFO_EXIT"] = "1"
+    result = launcher(["config", "--gpu-devices", "5,3"], **stub)
+    assert result.returncode == 0, result.stderr
+    assert any(line.count("--file") == 2 for line in result.invocations)
+    state = support.STACK_SH.parent / ".sdm-gpu"
+    assert not (state / "projects").exists()
+    overlay = next((state / "overlays").glob("*.yml")).read_text(encoding="utf-8")
+    assert "ocr-worker-g5" in overlay and "ocr-worker-g3" in overlay
+    assert "fake-api-secret" not in overlay
+    result = launcher(["verify", "--gpu-devices", "5,3"], **stub)
+    assert result.returncode == 2 and "OCR_GPU_INTERNAL_SECRET_FILE" in result.stderr
+    assert "info" not in result.invocations
 
 
 def test_build_failure_stops_start_and_preserves_docker_exit_code(launcher, stub):
@@ -326,3 +478,69 @@ def test_archive_only_shell_parity(arguments, stub):
     # to fetch once the vLLM image is out of the picture.
     if arguments[0] not in {"urls", "pull"}:
         assert "compose.archive-only.yml" in bash.stdout
+
+
+def test_throughput_requires_cold_start_before_changes(launcher, stub):
+    env_file = Path(stub["env"]["STACK_STUB_ENVIRONMENT_FILE"])
+    with env_file.open("a", encoding="utf-8") as handle:
+        handle.write("\nOCR_TUNING_OBJECTIVE=throughput\n")
+    stub["env"].update(STACK_STUB_FAIL_OPERATION="ps", STACK_STUB_FAIL_CODE="19")
+    result = launcher(["up", "--no-build"], **stub)
+    assert result.returncode == 2
+    assert not any(" up " in f" {line} " for line in result.invocations)
+    assert any(" ps " in f" {line} " for line in result.invocations)
+
+
+@pytest.mark.parametrize("command", ["up", "config", "verify", "build", "pull", "urls"])
+def test_cpu_only_shell_parity_without_daemon_or_hardware(command, stub):
+    if support.bash_executable() is None or support.powershell_executable() is None:
+        pytest.skip("Parity requires Bash and PowerShell")
+    stub["env"].update(STACK_STUB_OTHER_EXIT="29", STACK_STUB_INFO_EXIT="29")
+    (stub["stub_dir"] / "nvidia-smi").write_text("#!/bin/sh\nexit 30\n", newline="\n")
+    (stub["stub_dir"] / "nvidia-smi.cmd").write_text("@exit /b 30\n")
+    args = [command, "--cpu-only", "--dry-run"]
+    bash = support.run_bash_launcher(args, **stub)
+    ps = support.run_powershell_launcher(args, **stub)
+    assert bash.returncode == ps.returncode == 0, (bash.stderr, ps.stderr)
+    assert bash.stdout.replace("\\", "/") == ps.stdout.replace("\\", "/")
+    for result in (bash, ps):
+        assert all(
+            "compose version" in line or "config --environment" in line
+            for line in result.invocations
+        )
+        assert "cpu" in result.stderr.lower()
+        assert "vllm" not in result.stdout.lower()
+        assert "fake-" not in result.stdout + result.stderr
+        if command not in ("urls", "verify"):
+            assert "compose.cpu.yml" in result.stdout
+    assert not (support.STACK_SH.parent / ".sdm-gpu").exists()
+
+
+def test_cpu_transition_build_failure_and_recovery(launcher, stub, tmp_path):
+    project = support.STACK_SH.parent / ".sdm-gpu/projects/smart-document-manager.json"
+    initial = launcher(["up", "--skip-verify"], **stub)
+    assert initial.returncode == 0, initial.stderr
+    old = project.read_bytes(), project.with_suffix(".yml").read_bytes()
+    stub["env"]["STACK_STUB_FAIL_OPERATION"] = "build"
+    run = launcher(["up", "--cpu-only", "--skip-verify"], **stub)
+    assert run.returncode == 19, run.stderr
+    assert old == (project.read_bytes(), project.with_suffix(".yml").read_bytes())
+    assert not any(line.startswith("ps ") for line in run.invocations)
+    del stub["env"]["STACK_STUB_FAIL_OPERATION"]
+    run = launcher(["up", "--cpu-only", "--skip-verify"], **stub)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(project.read_bytes())["mode"] == "cpu"
+    assert "ocr-cpu-vl" in project.with_suffix(".yml").read_text(encoding="utf-8")
+    with Path(stub["env"]["STACK_STUB_ENVIRONMENT_FILE"]).open("a") as handle:
+        handle.write("OCR_GPU_DEVICES=1,3\nOCR_ARCHIVE_ONLY=true\n")
+    restart = launcher(["restart"], **stub)
+    assert restart.returncode == 0, restart.stderr
+    assert any("restart ocr-cpu-vl ocr-api" in line for line in restart.invocations)
+    (support.STACK_SH.parent / ".env").write_text("BROKEN='unterminated\n")
+    stub["env"]["PATH"] = support.python_free_path(tmp_path / "without python")
+    for command in ("logs", "status", "down"):
+        run = launcher([command], **stub)
+        assert run.returncode == 0, run.stderr
+        assert any("smart-document-manager.yml" in line for line in run.invocations)
+        assert not any("--volumes" in line for line in run.invocations)
+    assert not project.exists()

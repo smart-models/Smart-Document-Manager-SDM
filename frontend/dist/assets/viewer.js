@@ -283,12 +283,20 @@ export function mountViewer(container, file, data, { labels = {}, renderContent 
     svg.setAttribute("viewBox", `0 0 ${pr?.width || rendered.width} ${pr?.height || rendered.height}`);
     blocks.forEach((b, i) => {
       const bb = b.bbox || [];
-      if (bb.length < 4) return;
-      const rect = document.createElementNS(SVG_NS, "rect");
-      rect.setAttribute("x", Math.min(bb[0], bb[2]));
-      rect.setAttribute("y", Math.min(bb[1], bb[3]));
-      rect.setAttribute("width", Math.abs(bb[2] - bb[0]));
-      rect.setAttribute("height", Math.abs(bb[3] - bb[1]));
+      // A block's polygon (PP-DocLayoutV4 quadrilateral or contour, same pixel
+      // space as bbox) outlines a skewed region exactly; older results and
+      // archives carry the rectangle alone.
+      const points = Array.isArray(b.polygon) && b.polygon.length >= 3 ? b.polygon : null;
+      if (!points && bb.length < 4) return;
+      const rect = document.createElementNS(SVG_NS, points ? "polygon" : "rect");
+      if (points) {
+        rect.setAttribute("points", points.map(([x, y]) => `${x},${y}`).join(" "));
+      } else {
+        rect.setAttribute("x", Math.min(bb[0], bb[2]));
+        rect.setAttribute("y", Math.min(bb[1], bb[3]));
+        rect.setAttribute("width", Math.abs(bb[2] - bb[0]));
+        rect.setAttribute("height", Math.abs(bb[3] - bb[1]));
+      }
       rect.setAttribute("class", "pv-rect");
       rect.dataset.index = i;
       rect.dataset.type = b.type || "block";

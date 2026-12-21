@@ -103,6 +103,10 @@ are distinct from Compose settings. Tests compare exact names, values and state.
 
 ## Behaviour contracts
 
+The experimental CPU sections describe explicit opt-in, private inference
+and recovery. Keep the sample variables synchronized with the template and
+copy each updated page into MCP resources.
+
 - Keep both shell columns visible, including narrow screens and print; the
   environment shell picker dims rather than hides the other shell.
 - Preserve IDs; changing one can break another page, README or MCP reference.
@@ -127,7 +131,7 @@ are distinct from Compose settings. Tests compare exact names, values and state.
 ## Capabilities and limits
 
 **You can:** open any guide directly over `file://` without a server or network,
-search all 109 `.env.example` settings offline, preview PowerShell and Bash
+search all `.env.example` settings offline, preview PowerShell and Bash
 launcher commands side by side, replay the pipeline and chunking players, try
 the reading-order and budget labs, and print complete unfolded guides.
 

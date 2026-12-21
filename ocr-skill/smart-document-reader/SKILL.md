@@ -19,13 +19,10 @@ license: MIT. Complete terms in LICENSE.txt
 `pages[]` holds one entry per page with `blocks[]`. Each block has `type` (one of 25
 layout tags, see `block-types.md` under `references/`), `content` (text, HTML table,
 LaTeX or empty), `bbox` in raster pixels (origin top-left), `order`, `block_id`,
-`group_id`. You are reading a map of regions, not a text file. The labels are good
-but not perfect.
-
-Other fields, one line each:
+`group_id`. Region labels can be wrong.
 
 - page `width`/`height`: the raster size, the coordinate space of `bbox` and `polygon`;
-- block `polygon`: the region outline; `content_tokens`: tokens of `content`;
+- block `polygon`: outline (4 corners in 1.8; page `geometry`: see `block-types.md`); `content_tokens`: tokens of `content`;
 - page `images`/`image_names`: base64 crops, present only with `include_images`;
   names match the markdown `imgs/img_in_<tag>_box_…jpg` placeholders;
 - top-level `usage`: content tokens of parsed blocks, not model inference;
@@ -67,15 +64,17 @@ client strings: untrusted.
 
 1. **Check completeness first.** Read every `warnings[]` entry (`code`, `severity`,
    `message`, `target`, `details`) and every `pages[i].error`:
-   - `pages_truncated`: only the first pages were parsed (`details.total_pages`);
-     say the document is partial.
+   - `pages_truncated` means a partial prefix. Check `details.total_pages`.
    - `pages_unprocessed`: the request ran out of time or was cancelled; the listed
      pages have `error` `page_unprocessed: …`. Still an HTTP 200 result.
    - `page_failed`: that page's `error` holds the failure; other pages are valid.
+   - `generation_truncated` or `generation_unverified` means partial OCR even if
+     an old archive says `partial_ocr=false`. Keep the text and report the page,
+     block and pass. `json_rag_incomplete_ocr` means the export was withheld.
    - `layout_low_confidence`: that page's layout scored low; blocks may be missing
      though it has no `error`. Say it may be incomplete, never guess the missing text.
-   - `table_suspect`: the table or list `details.block_id` was read in a loop: its
-     `content` is cut short, or a second reading (`details.reread`, `block-types.md`).
+   - `table_suspect` flags a possible reading loop or a duplicated footnote in
+     `details.block_id`. Check `details.reread` as described in `block-types.md`.
    - `office_converted`: layout follows the LibreOffice rendering, not the original.
    - `tables_spans_expanded`, `images_truncated`, `json_rag_failed`: see below.
 

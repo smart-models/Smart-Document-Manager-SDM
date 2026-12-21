@@ -39,7 +39,7 @@ def use_engine_doubles(monkeypatch):
     monkeypatch.setattr(ocr_server, "MAX_BLOCK_PAGES", 8)
     monkeypatch.setattr(
         ocr_server,
-        "render_pages",
+        "render_pages_bgr",
         lambda data, dpi, pages: [Image.new("RGB", (1, 1)) for _ in pages],
     )
 
@@ -75,6 +75,7 @@ class BlockPipeline:
         timeout,
         *,
         close_images=False,
+        encode_images=True,
         on_page=None,
         dpi=None,
         reread=False,
@@ -85,7 +86,8 @@ class BlockPipeline:
         result = (await hook(images)) if hook else None
         if close_images:
             for image in images:
-                image.close()
+                if hasattr(image, "close"):
+                    image.close()
         result = result or [ok_page() for _ in images]
         for page in result:
             if on_page and not page.get("error"):
@@ -354,7 +356,7 @@ async def test_rasterize_timeout_marks_block_unprocessed(monkeypatch):
             slow_done.set()
         return [Image.new("RGB", (1, 1)) for _ in pages]
 
-    monkeypatch.setattr(ocr_server, "render_pages", render)
+    monkeypatch.setattr(ocr_server, "render_pages_bgr", render)
     pipeline = BlockPipeline()
     app = create_app(Settings(request_timeout=1.0), pipeline, FakeRecognizer())
     r = await parse_pdf(app, 9)
@@ -383,7 +385,7 @@ async def test_block_images_are_closed_before_next_render(monkeypatch):
         rendered.extend(block)
         return block
 
-    monkeypatch.setattr(ocr_server, "render_pages", render)
+    monkeypatch.setattr(ocr_server, "render_pages_bgr", render)
     r = await parse_pdf(create_app(Settings(), BlockPipeline(), FakeRecognizer()), 9)
     assert r.status_code == 200, r.text
     assert len(rendered) == 9 and all(image.closed for image in rendered)
@@ -407,3 +409,54 @@ async def test_progress_counts_streamed_pages_once():
     async with client(app) as c:
         body = (await c.get(f"/parse/progress/{ID_A}")).json()
     assert (body["state"], body["pages_done"], body["pages_failed"]) == ("done", 9, 0)
+
+
+async def test_bgr_arrays_released_before_next_render(monkeypatch):
+    import numpy as np
+    import weakref
+
+    refs = []
+    alive = []
+
+    def render(data, dpi, pages):
+        alive.append(sum(ref() is not None for ref in refs))
+        block = [np.zeros((2, 2, 3), dtype=np.uint8) for _ in pages]
+        refs.extend(weakref.ref(image) for image in block)
+        return block
+
+    monkeypatch.setattr(ocr_server, "render_pages_bgr", render)
+    response = await parse_pdf(
+        create_app(Settings(), BlockPipeline(), FakeRecognizer()), 9
+    )
+    assert response.status_code == 200
+    assert alive == [0, 0, 0]
+
+
+async def test_verifier_observes_truncation_and_submission(tmp_path):
+    import json
+
+    app = create_app(
+        Settings(cpu_only=True),
+        BlockPipeline(),
+        FakeRecognizer(),
+        verification_dir=tmp_path,
+    )
+    key = "e" * 32
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/parse",
+            json=dict(pdf_base64=base64.b64encode(a4_pdf(3)).decode(), max_pages=2),
+            headers={"X-SDM-Trial": key},
+        )
+    assert response.status_code == 200
+    trace = json.loads((tmp_path / (key + ".jsonl")).read_text())
+    assert [b["stage"] for b in trace["batches"]] == [
+        "admitted",
+        "truncated",
+        "sent",
+        "completed",
+        "completed",
+    ]
+    assert trace["batches"][2]["indices"] == [0, 1]

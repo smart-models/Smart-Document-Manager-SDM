@@ -162,3 +162,44 @@ def test_reread_of_a_row_loop_is_kept_even_when_shorter():
     fixed = table(*rows)
     assert len(fixed) < len(looping)
     assert quality.keeps_reread("repeated_rows", looping, fixed, "table", BOX)
+
+
+FORM = table(
+    "<tr><td>1</td><td>Tax 12.4%</td><td>1</td></tr>",
+    "<tr><td>2</td><td>Pay or defer</td><td>2</td></tr>",
+)
+WITH_FIELDS = FORM.replace("</tr>", "<td></td></tr>").replace(
+    "Pay or defer", "&#x2610; Pay or ☐ defer"
+)
+
+
+def test_form_check_is_reserved_for_plain_grids_with_mirrored_numbers():
+    assert quality.needs_form_check(FORM)
+    assert not quality.needs_form_check(WITH_FIELDS)
+    assert not quality.needs_form_check(FORM.replace("Pay", "&#x2611; Pay"))
+    assert not quality.needs_form_check(FORM.replace(">1<", ">2<"))
+    assert not quality.needs_form_check(FORM.replace("2</td></tr>", "3</td></tr>"))
+    assert not quality.needs_form_check(FORM.replace("<td>", '<td colspan="2">'))
+    assert not quality.needs_form_check(FORM.replace("</tr>", "<td></td></tr>", 1))
+    assert not quality.needs_form_check(healthy_table())
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        WITH_FIELDS.replace("12.4%", "12.5%"),
+        WITH_FIELDS.replace("12.4%", "1☐2.4%"),
+        WITH_FIELDS.replace("12.4%", "124%"),
+        WITH_FIELDS.replace("defer", "refund"),
+        WITH_FIELDS.replace("☐", "☑"),
+        WITH_FIELDS.replace("☐", "☒"),
+        WITH_FIELDS.replace("<td></td>", "<td>0</td>"),
+        WITH_FIELDS.replace("<td></td>", "", 1),
+        WITH_FIELDS.replace("<td>", '<td rowspan="2">', 1),
+        WITH_FIELDS.replace("</table>", "<tr><td>3</td></tr></table>"),
+        FORM.replace("</tr>", "<td></td></tr>"),
+    ],
+)
+def test_form_verification_cannot_change_existing_cells_or_selections(changed):
+    assert quality.restores_form_fields(FORM, WITH_FIELDS)
+    assert not quality.restores_form_fields(FORM, changed)

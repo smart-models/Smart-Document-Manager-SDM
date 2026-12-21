@@ -36,6 +36,7 @@ models/
 *.pth
 
 # Runtime and generated data
+/.sdm-gpu/
 *.log
 logs/
 # Downloaded benchmark corpora and generated results are reproducible artifacts.

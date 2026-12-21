@@ -1,0 +1,40 @@
+{
+  "chunks": [
+    {
+      "id": 1,
+      "text": "alfa beta gamma delta\n\nepsilon zeta",
+      "type": "text",
+      "document": "relazione-trimestrale.pdf",
+      "page": 1,
+      "token_count": 36,
+      "page_header": "Relazione trimestrale"
+    },
+    {
+      "id": 2,
+      "text": "eta theta",
+      "type": "text",
+      "document": "relazione-trimestrale.pdf",
+      "page": 2,
+      "token_count": 9
+    }
+  ],
+  "metadata": {
+    "document": "relazione-trimestrale.pdf",
+    "model_name": "PaddlePaddle/PaddleOCR-VL-1.6",
+    "pipeline_version": "v1.6",
+    "tokenizer": "PaddlePaddle/PaddleOCR-VL-1.6@c5630abae1d940eafe0697512a0325494b02ab42",
+    "processing_time_s": 0.047,
+    "dpi": 200,
+    "table_format": "html",
+    "warnings": [],
+    "pages": 2,
+    "failed_pages": [],
+    "unprocessed_pages": [],
+    "n_chunks": 2,
+    "total_tokens": 45,
+    "avg_tokens": 22.5,
+    "max_tokens": 36,
+    "min_tokens": 9,
+    "unattached_blocks": 0
+  }
+}

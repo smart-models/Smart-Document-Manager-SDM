@@ -92,8 +92,8 @@ PaddleOCR test images
 
 ocrserver/element_ocr.py
     The task prompts and preprocessing rules come from the
-    PaddlePaddle/PaddleOCR-VL-1.6 model card (Apache License 2.0),
-    https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6.
+    PaddlePaddle/PaddleOCR-VL-1.8 model card (Apache License 2.0),
+    https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8.
 
 Developer Certificate of Origin 1.1, reproduced in CONTRIBUTING.md
     Copyright (C) 2004, 2006 The Linux Foundation and its contributors.
@@ -111,7 +111,7 @@ Components that are not part of this repository
 The following are downloaded when the stack is built or started, never
 redistributed here, and keep their own licences:
 
-- The PaddlePaddle/PaddleOCR-VL-1.6 and PaddlePaddle/PP-DocLayoutV3 models
+- The PaddlePaddle/PaddleOCR-VL-1.8 and PaddlePaddle/PP-DocLayoutV4 models
   (Apache License 2.0).
 - Python packages listed under requirements/, the base images named in
   Dockerfile and Dockerfile.vllm, and the Debian packages installed in

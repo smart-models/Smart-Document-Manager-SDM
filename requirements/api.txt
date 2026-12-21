@@ -12,7 +12,7 @@ certifi==2026.10.19
 # GHSA-mmhr-3c5m-f64f: polynomial-time descendant-combinator matching in
 # soupsieve, reached through beautifulsoup4; fixed in 4.0.0.
 soupsieve==4.1.1
-# PP-DocLayoutV3 layout runs on the GPU. paddlepaddle-gpu is not on PyPI: the
+# PP-DocLayoutV4 layout runs on the GPU. paddlepaddle-gpu is not on PyPI: the
 # Dockerfile installs exactly this pin from the PaddlePaddle CUDA 12.6 index with
 # --no-deps, and its runtime dependencies below come from PyPI.
 paddlepaddle-gpu==3.2.1
@@ -35,7 +35,7 @@ opt-einsum==3.3.0
 networkx==3.6.1
 safetensors==0.8.0
 protobuf==7.36.2
-paddleocr[doc-parser]==3.6.0
+paddleocr[doc-parser]==3.8.0
 httpx==0.28.1
 psutil==6.1.1
 tokenizers==0.23.2

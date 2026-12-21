@@ -4,17 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import math
 import os
 import platform
 from collections.abc import Mapping
 from pathlib import Path
 
-from ocrserver.autotune.tiers import DEFAULT_MODEL_REVISION, GpuInfo
+from ocrserver.autotune.runtime import RuntimeEnvironment, read_runtime_manifest
+from ocrserver.autotune.tiers import DEFAULT_MODEL_REPO, DEFAULT_MODEL_REVISION, GpuInfo
 
-MODEL_REPOSITORY = "PaddlePaddle/PaddleOCR-VL-1.6"
-logger = logging.getLogger(__name__)
+# Alias kept for existing importers; the pin lives in ocrserver.autotune.tiers.
+MODEL_REPOSITORY = DEFAULT_MODEL_REPO
 
 
 def _version_str(modname: str) -> str:
@@ -55,64 +55,17 @@ def _source_digest(root: Path | None = None) -> str:
 
 
 def _read_runtime_manifest(env: Mapping[str, str]) -> dict:
-    """Read validated public Stage-1 metadata, treating absent data as unknown.
+    return read_runtime_manifest(env)
 
-    Reject malformed GPU identity, nonfinite memory and invalid launch limits.
-    Return an empty mapping for missing/unreadable manifests; warn without
-    echoing file contents when an existing manifest cannot be trusted.
-    """
-    path = Path(env.get("OCR_VLLM_HARDWARE_FILE", "/app/runtime/vllm-hardware.json"))
+
+def _layout_device_type() -> str:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(value, dict) or value.get("schema_version") != 1:
-            raise ValueError("invalid runtime manifest schema")
-        gpu = value.get("gpu")
-        if gpu is not None:
-            if not isinstance(gpu, dict):
-                raise ValueError("invalid GPU object")
-            if any(not isinstance(gpu.get(key), str) for key in ("name", "uuid")):
-                raise ValueError("invalid GPU identity")
-            cc = gpu.get("compute_capability")
-            if (
-                not isinstance(cc, list)
-                or len(cc) != 2
-                or any(type(part) is not int or part < 0 for part in cc)
-            ):
-                raise ValueError("invalid GPU compute capability")
-            for key in ("vram_gb", "vram_free_gb", "vram_total_gb"):
-                number = gpu.get(key)
-                if number is None and key != "vram_gb":
-                    continue
-                if (
-                    isinstance(number, bool)
-                    or not isinstance(number, (int, float))
-                    or not math.isfinite(number)
-                    or number < 0
-                ):
-                    raise ValueError("invalid GPU memory")
-        tier = value.get("tier")
-        if not isinstance(tier, dict) or not isinstance(value.get("vllm_version"), str):
-            raise ValueError("invalid runtime tier/version")  # noqa: TRY004 - invalid manifest
-        for key in ("max_num_seqs", "max_model_len"):
-            if key in tier and (type(tier[key]) is not int or tier[key] <= 0):
-                raise ValueError("invalid runtime tier limit")
-        if "gpu_memory_utilization" in tier:
-            utilization = tier["gpu_memory_utilization"]
-            if (
-                isinstance(utilization, bool)
-                or not isinstance(utilization, (int, float))
-                or not 0 < utilization <= 1
-            ):
-                raise ValueError("invalid runtime GPU utilization")
-        if "enforce_eager" in tier and type(tier["enforce_eager"]) is not bool:
-            raise ValueError("invalid runtime eager flag")
-        json.dumps(value, allow_nan=False)
-        return value
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError, TypeError):
-        logger.warning("Ignoring invalid or unreadable vLLM runtime manifest")
-        return {}
+        from paddlex.utils.device import get_default_device, parse_device
+
+        device_type, _ = parse_device(get_default_device())
+    except (ImportError, RuntimeError, ValueError, OSError):
+        return "unknown"
+    return device_type
 
 
 def _effective_cpu_count(logical_count: int) -> int:
@@ -168,6 +121,8 @@ def build_fingerprint(gpu: GpuInfo | None, env: Mapping[str, str]) -> dict:
     """
     from ocrserver.config import load_settings
 
+    if not isinstance(env, RuntimeEnvironment):
+        env = RuntimeEnvironment(env)
     settings = load_settings(env, None)
     try:
         import psutil
@@ -180,6 +135,8 @@ def build_fingerprint(gpu: GpuInfo | None, env: Mapping[str, str]) -> dict:
 
     runtime = _read_runtime_manifest(env)
     external_gpu = runtime.get("gpu") or {}
+    if gpu and runtime.get("schema_version") == 2 and gpu.uuid != external_gpu["uuid"]:
+        raise ValueError("GPU UUID differs from the vLLM runtime")
     gpu_name = gpu.name if gpu else external_gpu.get("name", "none")
     gpu_uuid = gpu.uuid if gpu else external_gpu.get("uuid", "none")
     gpu_vram = gpu.vram_gb if gpu else external_gpu.get("vram_gb", 0)
@@ -190,6 +147,16 @@ def build_fingerprint(gpu: GpuInfo | None, env: Mapping[str, str]) -> dict:
     )
     return {
         "gpu_name": gpu_name,
+        "gpu_total_bytes": gpu.total_bytes if gpu else external_gpu.get("total_bytes"),
+        "gpu_driver": runtime.get("driver", "unknown"),
+        "resolved_seq_limit": settings.vl_max_num_seqs,
+        # An explicit baseline value also disables the lane sweep.
+        "vl_lanes_override": (
+            settings.vl_lanes if env.get("OCR_VL_LANES", "").strip() else None
+        ),
+        "layout_device_type": _layout_device_type(),
+        "paddlex_version": _version_str("paddlex"),
+        "layout_memory_mb": env.get("FLAGS_gpu_memory_limit_mb", "").strip(),
         "gpu_uuid": gpu_uuid,
         "gpu_vram_gb": gpu_vram,
         "gpu_compute_capability": gpu_cc,
@@ -223,6 +190,10 @@ def build_fingerprint(gpu: GpuInfo | None, env: Mapping[str, str]) -> dict:
                 "vl_max_num_seqs",
                 "vllm_url",
                 "vllm_served_model",
+                # Rectification changes the crops the recognizer reads.
+                "layout_rectify",
+                # Calibration reads looping tables again only when it is on.
+                "table_reread",
             )
         },
         "source_digest": _source_digest(),

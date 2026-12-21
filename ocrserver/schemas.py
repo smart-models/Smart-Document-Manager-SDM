@@ -13,20 +13,26 @@ from pydantic import (
     ConfigDict,
     Field,
     FiniteFloat,
+    PositiveInt,
     StrictBool,
     field_validator,
     model_serializer,
     model_validator,
 )
 
+from ocrserver.autotune.tiers import DEFAULT_MODEL_REPO
+
 # Release version of the ocr-api service, the one place it is defined. It is
 # reported by /health, the OpenAPI document, the ocr_server_info metric and
 # every archive manifest ("application_version"); the ocr-api image label in
 # the Dockerfile must match it (tests/test_release_version.py). Editing it
 # changes the autotune source digest, so the next start recalibrates once.
-APP_VERSION = "1.0.1"
-MODEL_NAME = "PaddlePaddle/PaddleOCR-VL-1.6"
-PIPELINE_VERSION = "v1.6"
+APP_VERSION = "1.1.0"
+# The served model (pinned in ocrserver.autotune.tiers) and the PaddleOCR-VL
+# pipeline version passed to PaddleOCRVL; both are recorded in /parse
+# responses and archive manifests as provenance.
+MODEL_NAME = DEFAULT_MODEL_REPO
+PIPELINE_VERSION = "v1.8"
 ELEMENT_TASKS = ("ocr", "table", "formula", "chart", "spotting", "seal")
 
 
@@ -230,6 +236,21 @@ class Block(BaseModel):
     )
 
 
+class PageGeometry(BaseModel):
+    """Report the page rectification SDM requested and what the layout model saw.
+
+    ``warp_params`` are PP-DocLayoutV4's page-level estimates, in PaddleX 3.8
+    order ``[roll_deg, quadrant_conf, shear_deg, kx, ky]``; a non-finite
+    estimate is ``null`` (Paddle skips rectification on it). Paddle decides
+    per page whether to rectify; block coordinates are never rectified.
+    """
+
+    rectify_requested: bool
+    warp_params: list[float | None] | None = Field(
+        default=None, min_length=5, max_length=5
+    )
+
+
 class PageResult(BaseModel):
     """Collect one page's OCR output or its isolated processing failure."""
 
@@ -241,6 +262,7 @@ class PageResult(BaseModel):
     images: list[str] | None = None
     image_names: list[str] | None = None
     error: str | None = None
+    geometry: PageGeometry | None = None
 
 
 class TokenUsage(BaseModel):
@@ -266,8 +288,10 @@ class ParseResponse(BaseModel):
     json_rag: dict | None = Field(
         default=None,
         description=(
-            "Qdrant bulk-ingest file {chunks, metadata}; null unless json_rag "
-            "was requested or when building it failed (json_rag_failed)."
+            "Qdrant bulk-ingest file {chunks, metadata}. Null if unrequested, "
+            "if recognition was truncated or unverified (json_rag_incomplete_ocr), "
+            "or if export failed (json_rag_failed). Failed and unprocessed pages "
+            "are listed in metadata for recovery (metadata.partial_ocr=true)."
         ),
     )
 
@@ -283,6 +307,23 @@ class OcrResponse(BaseModel):
             "Spotting boxes [x1,y1,x2,y2]. LOC quadrilaterals become "
             "axis-aligned envelopes in normalized 0-1000 units, not image pixels. "
             "Legacy numeric rectangles retain their original coordinate values."
+        ),
+    )
+    spotting_input_size: tuple[PositiveInt, PositiveInt] | None = Field(
+        default=None,
+        exclude_if=lambda size: size is None,
+        description=(
+            "Width and height of the PNG sent for spotting, in pixels. "
+            "Scale legacy rectangles from these dimensions to the padded canvas. "
+            "LOC coordinates always use 0-1000 units."
+        ),
+    )
+    spotting_padding: tuple[PositiveInt, PositiveInt] | None = Field(
+        default=None,
+        exclude_if=lambda pad: pad is None,
+        description=(
+            "Horizontal and vertical margins per side in upright source pixels. "
+            "Scale to the padded canvas, subtract the margins, then clip to source."
         ),
     )
     model_name: str = MODEL_NAME
@@ -438,7 +479,9 @@ class ChunkOptions(RagModel):
     preserve_tables: bool = Field(
         default=True,
         description=(
-            "Keep tables whole unless splitting was explicitly requested (e.g. true)"
+            "Keep data tables whole unless splitting was explicitly requested; a "
+            "table of contents over budget may be divided between row groups "
+            "when every group fits, keeping each entry with its page (e.g. true)"
         ),
     )
     preserve_code_blocks: bool = Field(
@@ -625,7 +668,13 @@ class ChunkRequest(ChunkLabels):
 
     parsed_document: ParsedDocument
     options: ChunkOptions
-    accept_truncated: bool = False
+    accept_truncated: bool = Field(
+        default=False,
+        description=(
+            "Accept a page prefix only. Incomplete recognition returns "
+            "HTTP 422 incomplete_ocr."
+        ),
+    )
 
 
 class ParseChunksJsonRequest(ChunkLabels):
@@ -888,9 +937,14 @@ class RagSection(RagOutputModel):
 
 
 class RagTokenizer(RagOutputModel):
-    """Record the exact tokenizer snapshot, file hash and library version."""
+    """Record the exact tokenizer snapshot, file hash and library version.
 
-    repo: Literal["PaddlePaddle/PaddleOCR-VL-1.6"]
+    Both pinned PaddleOCR-VL repositories are valid: 1.6 and 1.8 share one
+    tokenizer.json, so chunks of 1.6 archives refined on a 1.8 server (and the
+    reverse) keep their original identity.
+    """
+
+    repo: Literal["PaddlePaddle/PaddleOCR-VL-1.6", "PaddlePaddle/PaddleOCR-VL-1.8"]
     revision: Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
     sha256: RagHash
     library_version: RagNonempty
@@ -951,10 +1005,16 @@ class RagOrderSummary(RagOutputModel):
     conflicting_pages: list[RagPositive]
 
 
+# Chunker versions whose output SDM reads: 1.1 (release 1.0.x) and 1.2, which
+# divides a table of contents between rows. Stored json_rag of either stays
+# valid; the chunker itself writes ocrserver.chunking.types.VERSION.
+ChunkerVersion = Literal["structural-dp-v1.1", "structural-dp-v1.2"]
+
+
 class RagAlgorithmProfile(RagOutputModel):
     """Record deterministic packing and overlap candidate bounds for the chunker."""
 
-    name: Literal["structural-dp-v1.1"]
+    name: ChunkerVersion
     max_reach: Literal[128]
     max_candidates: Literal[16]
     overlap_candidates: Literal[16]
@@ -1003,7 +1063,7 @@ class RagChunk(RagOutputModel):
     overlap_token_count: RagInteger = 0
     source_fingerprint: RagHash | None = None
     tokenizer: RagTokenizer | None = None
-    chunker_version: Literal["structural-dp-v1.1"] | None = None
+    chunker_version: ChunkerVersion | None = None
     policy_hash: RagHash | None = None
     source_id: RagNonempty | None = None
     lang: Annotated[str, Field(pattern=r"^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$")] | None = (

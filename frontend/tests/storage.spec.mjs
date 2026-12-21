@@ -92,6 +92,14 @@ test("Storage browses files, previews safely, downloads and sends API authentica
   expect(calls.some(call => call.query.preview === "false")).toBe(true);
 });
 
+test("partial OCR stays visible in the open archive", async ({ page }) => {
+  await storageFixture(page, { items: [{ ...ROW, partial_ocr: true }] });
+  await openHealthyConsole(page, "#storage");
+  await page.locator(".storage-archive").click();
+  await expect(page.locator(".storage-detail-head")).toContainText("Partial OCR");
+  await expect(page.locator(".storage-file")).toHaveCount(3);
+});
+
 test("Storage labels current-layout archives with their filename and short code", async ({ page }) => {
   await storageFixture(page, { items: [CURRENT_ROW] });
   await openHealthyConsole(page, "#storage");

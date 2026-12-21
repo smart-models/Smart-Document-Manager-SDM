@@ -664,7 +664,7 @@
         <a class="button" href="#journey">Watch a document pack <span aria-hidden="true">↓</span></a>
         <a class="text-link" href="#lab">Try the budget lab <span aria-hidden="true">↗</span></a>
       </div>
-      <p class="hero-footnote"><span>Offline edition · v1.0.2</span><span>Authored examples · no chunking runs</span></p>
+      <p class="hero-footnote"><span>Offline edition · v1.1.0</span><span>Authored examples · no chunking runs</span></p>
     </div>
     <figure class="hero-figure">
       <div class="figure-head"><span>Sections in, chunks out</span><span>Fig. 01</span></div>
@@ -735,9 +735,9 @@
     <div class="concepts">
       <article class="concept" data-reveal><div class="concept-top"><span>THE TOKEN BUDGET</span><span class="concept-icon" aria-hidden="true">⌗</span></div><h3>max_tokens is explicit.</h3><p>Chunking never runs without an explicit <code>options.max_tokens</code>. Token counts come from the local PaddleOCR tokenizer on CPU — the same counting every request.</p><div class="concept-example"><strong>Missing budget</strong> returns an actionable 422, not a guess.</div></article>
       <article class="concept" data-reveal><div class="concept-top"><span>THE SECTION AWARENESS</span><span class="concept-icon" aria-hidden="true">§</span></div><h3>Chunks carry their context.</h3><p>Each chunk keeps its <code>section_id</code>, <code>section</code> title and <code>section_path</code>, plus repeated titles and headers inside its token count. A chunk answers "which part of the document" on its own.</p><div class="concept-example"><strong>Provenance</strong> — <code>source_spans</code> point at <code>p{page}:b{block_id}</code>.</div></article>
-      <article class="concept" data-reveal><div class="concept-top"><span>THE PROTECTED UNITS</span><span class="concept-icon" aria-hidden="true">▦</span></div><h3>Tables never tear.</h3><p><code>preserve_tables</code> and <code>preserve_code_blocks</code> keep those units whole. In strict mode a protected unit over budget fails atomically with a 422 conflict instead of being split.</p><div class="concept-example"><strong>Atomic</strong> — no partial chunks escape on a conflict.</div></article>
+      <article class="concept" data-reveal><div class="concept-top"><span>THE PROTECTED UNITS</span><span class="concept-icon" aria-hidden="true">▦</span></div><h3>Data tables stay whole.</h3><p>By default the chunker protects data tables and code blocks. A recognized table of contents can split between entries. Strict mode returns 422 if a protected unit exceeds the budget.</p><div class="concept-example"><strong>Atomic</strong> — no partial chunks escape on a conflict.</div></article>
     </div>
-    <div class="optional-route"><span class="eyebrow">Deterministic by design</span><p>Same parse JSON plus same options produce <strong>byte-identical chunks</strong>: deterministic dynamic-programming packing and canonical RFC 8785 hashes (<code>source_fingerprint</code>, <code>policy_hash</code>). Chunker version <code>structural-dp-v1.1</code>.</p><a href="#lab">Pack a document yourself <span aria-hidden="true">↗</span></a></div>
+    <div class="optional-route"><span class="eyebrow">Deterministic by design</span><p>Same parse JSON plus same options produce <strong>byte-identical chunks</strong>: deterministic dynamic-programming packing and canonical RFC 8785 hashes (<code>source_fingerprint</code>, <code>policy_hash</code>). Chunker version <code>structural-dp-v1.2</code>; archives written by <code>structural-dp-v1.1</code> stay valid.</p><a href="#lab">Pack a document yourself <span aria-hidden="true">↗</span></a></div>
   </section>
 
   <section class="section story-section" id="journey" aria-labelledby="journey-title">
@@ -768,7 +768,7 @@
           </div>
         </article>
         <article class="scene" id="scene-1" aria-labelledby="scene-title-1">
-          <div class="scene-copy"><span class="scene-number">02 / Blocks become units</span><h3 id="scene-title-1">Sections give<br>the structure.</h3><p>The chunker maps blocks into units: body text, section titles, tables, code and formulas. Section titles open and close the hierarchy — each unit knows which section it belongs to.</p><span class="owner">ocrserver/chunking · unit building</span><div class="scene-takeaway">A unit is the smallest piece the packer may place — tables stay whole.</div></div>
+          <div class="scene-copy"><span class="scene-number">02 / Blocks become units</span><h3 id="scene-title-1">Sections give<br>the structure.</h3><p>The chunker maps blocks into units: body text, section titles, tables, code and formulas. Section titles open and close the hierarchy — each unit knows which section it belongs to.</p><span class="owner">ocrserver/chunking · unit building</span><div class="scene-takeaway">The packer places whole units, including protected data tables.</div></div>
           <div class="scene-art">
             <div class="page-sketch" data-enter><div class="page-block"><b>u1</b><span>section_title — “Results”</span><small>opens §1</small></div><div class="page-block"><b>u2</b><span>text — two paragraphs</span><small>§1</small></div><div class="page-block page-block--object"><b>u3</b><span>table — measurements</span><small>§1 · protected</small></div><div class="page-block"><b>u4</b><span>text — discussion</span><small>§1</small></div><div class="page-block"><b>u5</b><span>section_title — “Appendix”</span><small>opens §A</small></div></div>
             <p class="art-note" data-enter>Illustrative units. Unit roles: body, section_title, table_cell, code, formula.</p>
@@ -807,7 +807,7 @@
             <div class="evidence-card" data-enter><span class="art-label">One chunk · illustrative</span><pre>{"id":1,"text":"…","token_count":300,
  "section":"Results","section_id":"s:p1:b1",
  "source_spans":[{"source_key":"p1:b4"}],
- "chunker_version":"structural-dp-v1.1"}</pre><div class="evidence-source"><span>Closed schema · v1.1</span><span>canonical hashes for comparison</span></div></div>
+ "chunker_version":"structural-dp-v1.2"}</pre><div class="evidence-source"><span>Closed schema · v1.2</span><span>canonical hashes for comparison</span></div></div>
             <p class="art-note" data-enter>Full field list in the schema section below.</p>
           </div>
         </article>
@@ -905,7 +905,7 @@
       <article class="service--accent">
         <span class="eyebrow">Every chunk</span>
         <h3>Integrity and overflow</h3>
-        <p><code>overflow</code>/<code>overflow_tokens</code>/<code>overflow_reason</code> (<code>protected_table</code> | <code>protected_code</code>) report a protected unit over budget, and <code>overlap_token_count</code> is 0 on overflow chunks. <code>source_fingerprint</code> and <code>policy_hash</code> are 64-hex canonical digests; <code>tokenizer</code> records the model repo, snapshot revision, <code>tokenizer.json</code> SHA-256 and tokenizers library version; <code>chunker_version</code> is the constant <code>structural-dp-v1.1</code>.</p>
+        <p><code>overflow</code>/<code>overflow_tokens</code>/<code>overflow_reason</code> (<code>protected_table</code> | <code>protected_code</code>) report a protected unit over budget, and <code>overlap_token_count</code> is 0 on overflow chunks. <code>source_fingerprint</code> and <code>policy_hash</code> are 64-hex canonical digests; <code>tokenizer</code> records the model repo, snapshot revision, <code>tokenizer.json</code> SHA-256 and tokenizers library version; <code>chunker_version</code> is <code>structural-dp-v1.2</code> for new chunks (1.2 divides a table of contents between rows); the schema also accepts <code>structural-dp-v1.1</code> from earlier archives.</p>
         <div class="concept-example"><strong>Verifiable</strong> — compare hashes instead of diffing text.</div>
       </article>
     </div>
@@ -924,7 +924,7 @@
       <article>
         <span class="eyebrow">POST /chunk · no GPU</span>
         <h3>Chunk existing JSON</h3>
-        <p>Send a complete <code>/parse</code> result as <code>parsed_document</code> with explicit <code>options.max_tokens</code>. No model health check, no inference — only tokenizer counting and packing on CPU. <code>accept_truncated</code> applies only here; <code>max_pages</code>/<code>dpi</code> do not. The tokenizer is loaded from the mounted model cache — without it the route answers 503 <code>tokenizer_unavailable</code>. In archive-only mode (<code>--archive-only</code> / <code>-ArchiveOnly</code>) <code>/chunk</code>, stored RAG refinement and splitting keep working from that same cache, while <code>/parse/chunks</code> answers 503 <code>ocr_disabled_archive_only</code>. <code>/chunk</code> never archives; both routes accept optional <code>source_id</code> and <code>lang</code> labels.</p>
+        <p>Send a complete <code>/parse</code> result as <code>parsed_document</code> with explicit <code>options.max_tokens</code>. No model health check, no inference — only tokenizer counting and packing on CPU. <code>accept_truncated</code> applies only here; <code>max_pages</code>/<code>dpi</code> do not. The tokenizer comes from the mounted model cache. The pinned 1.6 tokenizer can serve a 1.8 archive-only startup when its SHA-256 matches. If a usable tokenizer is missing, the route returns 503 <code>tokenizer_unavailable</code>. In archive-only mode (<code>--archive-only</code> / <code>-ArchiveOnly</code>) <code>/chunk</code>, stored RAG refinement and splitting keep working from that same cache, while <code>/parse/chunks</code> answers 503 <code>ocr_disabled_archive_only</code>. <code>/chunk</code> never archives; both routes accept optional <code>source_id</code> and <code>lang</code> labels.</p>
         <div class="concept-example"><strong>Fastest path</strong> — rechunk the same parse as often as needed.</div>
       </article>
       <article>
@@ -943,6 +943,7 @@
         <span class="eyebrow">HTTP 422 · budget conflict</span>
         <h3>An actionable refusal</h3>
         <p>Missing <code>options.max_tokens</code>, <code>overlap_tokens</code> ≥ <code>max_tokens</code>, or a protected unit that cannot fit in strict mode all return structured 422s. The answer is a bigger budget or an explicit policy change — never an automatic retry. Other 422 codes: <code>incomplete_ocr</code>, <code>tokenizer_mismatch</code>, <code>protected_block_exceeds_budget</code>; expect 413 for input/output limits, 503 with <code>Retry-After</code> for capacity or an unloadable tokenizer, and 504 for the chunk deadline.</p>
+        <p>Before indexing, check the parse warnings or <code>json_rag</code> metadata fields <code>low_layout_confidence_pages</code> and <code>suspect_table_pages</code>. Review those pages for missing text or repeated footnotes. Individual chunks carry no such flag.</p>
         <div class="concept-example"><strong>Fail closed</strong> — no partial chunk lists.</div>
       </article>
       <article>
@@ -988,7 +989,7 @@
       <article class="card">
         <span class="eyebrow">Dial / Protection</span>
         <h3>preserve_tables, preserve_code_blocks, strictly</h3>
-        <p>Protection keeps tables and code whole; <code>strictly</code> makes an over-budget protected unit a 422 instead of an overflow chunk. Relax either only with intent — a split table is silent evidence damage.</p>
+        <p>With table protection enabled, an oversized table of contents with explicit page references such as <code>Pag. 10</code> can split between row groups. Each entry stays with its page and the chunks carry <code>table_index_rows</code>. If one row group exceeds the budget, the whole index follows the rule for protected data tables and code blocks. Strict mode returns 422. With <code>strictly=false</code>, the protected unit gets its own overflow chunk.</p><p>When table splitting is enabled, a figure in a cell keeps its original <code>&lt;img&gt;</code> tag when it fits. For an oversized cell the chunker tries meaningful alternative text before splitting the value. The source span points back to the original tag in the parse JSON.</p>
       </article>
       <article class="card card--red">
         <span class="eyebrow">Dial / Margins &amp; metadata</span>
@@ -1103,7 +1104,7 @@
   </div>
 </section>
 </main>
-<footer class="site-footer"><div class="wrap footer-inner"><span>Smart Document Manager <span aria-hidden="true">/</span> Guide <span aria-hidden="true">·</span> v1.0.2</span><nav class="footer-links" aria-label="Footer"><a href="getting-started.html">Getting started</a><a href="cli.html">CLI</a><a href="environment.html">Environment</a><a href="architecture.html">Architecture</a><a href="document-pipeline.html">Document pipeline</a><a href="rag-chunking.html">RAG chunking</a><a href="#top">Back to top ↑</a></nav></div></footer>
+<footer class="site-footer"><div class="wrap footer-inner"><span>Smart Document Manager <span aria-hidden="true">/</span> Guide <span aria-hidden="true">·</span> v1.1.0</span><nav class="footer-links" aria-label="Footer"><a href="getting-started.html">Getting started</a><a href="cli.html">CLI</a><a href="environment.html">Environment</a><a href="architecture.html">Architecture</a><a href="document-pipeline.html">Document pipeline</a><a href="rag-chunking.html">RAG chunking</a><a href="#top">Back to top ↑</a></nav></div></footer>
 <script>
     (() => {
       const shell = document.getElementById('shell-choice');

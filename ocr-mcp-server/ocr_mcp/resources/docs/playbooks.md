@@ -49,7 +49,8 @@ are MCP calls (`name` plus `arguments`) with concrete values.
    (timeout, still HTTP 200), `page_failed`, kept HTML tables;
    `layout_low_confidence` and `table_suspect` name a page that has no error
    and may still miss text (`reread` `kept`: a second reading replaced the
-   block, usually whole).
+   block, usually whole). For `footnote_overlap`, compare the final row
+   with the separate footnote to avoid counting it twice.
    Check page `width`/`height` before using `bbox`.
 6. Report content with page references. Preserve merged cells and do not fill in
    missing text. More pages need an explicit new run from page 1.
@@ -71,11 +72,13 @@ are MCP calls (`name` plus `arguments`) with concrete values.
 ```
 
 1. Confirm the image is the element. A page with several regions needs
-   `ocr_parse_document` instead.
+   `ocr_parse_document` instead, and so does a photographed page or receipt,
+   even skewed: only the layout pipeline can straighten it before reading.
 2. Call `ocr_recognize_image` with one source and task `ocr`, `table`, `formula`,
    `chart`, `spotting` or `seal`.
 3. Keep the returned markup. Spotting LOC boxes are normalised 0–1000 units, not
-   pixels. On `generation_truncated`, report the result as incomplete and do not
+   pixels. On `generation_truncated`, `generation_unverified`, or invalid or
+   incomplete spotting coordinates, report the result as partial and do not
    repeat the call automatically.
 
 ```json
@@ -93,7 +96,9 @@ are MCP calls (`name` plus `arguments`) with concrete values.
 ```
 
 1. For an archived parse pass its `json_ocr.json` key as `source_key`: the MCP
-   fetches the stored copy itself and `/chunk` runs no inference. A parse you
+   checks the manifest first and `/chunk` runs no inference. Report
+   `incomplete_ocr` and keep recovered text. Never bypass it by removing
+   warnings. `json_rag_incomplete_ocr` means no JSON RAG was exported. A parse you
    hold intact can go as `parsed_document`; one you would have to retype loses
    fields and characters. A local export's `response` object is the parse JSON.
 2. Show `options` with the console defaults (`max_tokens=512`, no overlap, strict,
@@ -133,8 +138,11 @@ are MCP calls (`name` plus `arguments`) with concrete values.
 ```
 
 1. Start from the `ocr_diagnose` prompt with the observed symptom.
-2. Call `ocr_check_health`, then `ocr_get_stats`. Read `ocr://metrics` only when
-   counters are needed, and report them as snapshots.
+2. Call `ocr_check_health`, then `ocr_get_stats`. For `per_worker`, compare
+   `gpu_workers_ready` with `gpu_workers_total`. A healthy group may be
+   running at reduced capacity. Busy workers can still be ready. If degraded,
+   wait for readiness even when `vllm=reachable`. Read `ocr://metrics` only
+   when counters are needed and report them as snapshots.
 3. Act on the code: fix input for 400/422, ask an operator for 401/403, shrink
    input for 413, wait for capacity or readiness for 429/503. A 503
    `ocr_disabled_archive_only`, or `mode="archive_only"` in health, is not an

@@ -20,9 +20,11 @@ import {
   otslToHtml,
   pageLimitValidationError,
   pagesMarkdown,
+  partialOcr,
   parseEndpointMetrics,
   safeFilename,
   slimForDisplay,
+  spottingBlocks,
   spottingRegions,
   uploadValidationError,
   validateParseResponse,
@@ -35,6 +37,20 @@ import {
   metricTiles,
   parseStorageMetrics,
 } from "../dist/assets/models.js";
+
+test("partial OCR follows errors, archive facts and missing output, not layout quality", () => {
+  for (const code of ["generation_unverified", "generation_truncated", "page_failed",
+    "pages_unprocessed", "pages_truncated", "spotting_invalid_coordinates",
+    "spotting_incomplete_coordinates", "json_rag_incomplete_ocr"]) {
+    assert.equal(partialOcr({ warnings: [{ code }], partial_ocr: false }), true, code);
+  }
+  assert.equal(partialOcr({ pages: [{ error: "timeout" }] }), true);
+  assert.equal(partialOcr({ partial_ocr: true }), true);
+  assert.equal(partialOcr({ failed_pages: [3] }), true);
+  assert.equal(partialOcr({ warnings: ["generation_unverified"] }), true);
+  assert.equal(partialOcr({ unprocessed_pages: [3] }), true);
+  assert.equal(partialOcr({ pages: 7, warnings: [{ code: "layout_low_confidence" }] }), false);
+});
 
 test("normalizes only positive integer server limits", () => {
   assert.deepEqual(
@@ -247,9 +263,24 @@ test("OCR validation rejects malformed coordinates without rejecting empty OCR t
   const valid = { result: "", task: "ocr", processing_time_ms: 0, model_name: "fake", warnings: [], boxes: null };
   assert.equal(validateOcrResponse(valid), null);
   assert.equal(validateOcrResponse({ ...valid, boxes: [[1, 2, 3, 4]] }), null);
+  assert.equal(validateOcrResponse({ ...valid, spotting_input_size: [1708, 924] }), null);
+  for (const spotting_input_size of [[1708], [0, 924], [1708, 924, 1], ["1708", 924]]) {
+    assert.equal(typeof validateOcrResponse({ ...valid, spotting_input_size }), "string");
+  }
   for (const malformed of [null, [], { ...valid, result: null }, { ...valid, boxes: [["1", 2]] }, { ...valid, warnings: [null] }, { ...valid, processing_time_ms: Infinity }]) {
     assert.equal(typeof validateOcrResponse(malformed), "string");
   }
+});
+
+test("spotting padding needs positive integer margins and the model input size", () => {
+  const valid = { result: "", task: "spotting", processing_time_ms: 0, model_name: "fake", warnings: [],
+    spotting_input_size: [1680, 924], spotting_padding: [594, 325] };
+  assert.equal(validateOcrResponse(valid), null);
+  for (const spotting_padding of [[594], [0, 325], [594, -1], [1, 2, 3], ["594", 325], [594, 3.5]]) {
+    assert.equal(typeof validateOcrResponse({ ...valid, spotting_padding }), "string");
+  }
+  assert.equal(typeof validateOcrResponse({ ...valid, spotting_input_size: null }), "string");
+  assert.equal(typeof validateOcrResponse({ ...valid, task: "ocr" }), "string");
 });
 
 test("counter resets and short chart series stay finite", () => {
@@ -438,11 +469,70 @@ test("markdown export distinguishes failed pages from blank pages", () => {
 });
 
 
+test("spotting pairs mixed labels in API order and skips invalid legacy rectangles", () => {
+  const loc = [1, 2, 3, 2, 3, 4, 1, 4].map(v => `<|LOC_${v}|>`).join("");
+  const result = `first${loc}\nout [[0,0,1709,924]]\nflat [[0,0,0,2]]\nlegacy [[854, 462, 1708, 924]]\nword${loc}`;
+  assert.deepEqual(spottingRegions(result, [1708, 924]), [
+    { text: "legacy", box: [854, 462, 1708, 924], legacy: true },
+    { text: "first", box: [1, 2, 3, 4] },
+    { text: "word", box: [1, 2, 3, 4] },
+  ]);
+});
+
+test("spotting keeps labels aligned when the API drops unlabelled regions", () => {
+  const loc = [10, 20, 30, 20, 30, 40, 10, 40].map(v => `<|LOC_${v}|>`).join("");
+  const data = {
+    task: "spotting", spotting_input_size: [100, 100],
+    result: `left [[1,2,3,4]]\n[[5,6,7,8]]\nright\n${loc}${loc}`,
+    boxes: [[1, 2, 3, 4], [10, 20, 30, 40]],
+  };
+  assert.deepEqual(spottingBlocks(data, { width: 100, height: 100 }), [
+    { type: "text", content: "left", order: 1, bbox: [1, 2, 3, 4] },
+    { type: "text", content: "right", order: 2, bbox: [1, 2, 3, 4] },
+  ]);
+});
+
+test("spotting clips padded boxes without changing the download or older responses", () => {
+  const size = { width: 80, height: 60 };
+  const data = { task: "spotting", result: "", boxes: [[10, 4, 90, 60]] };
+  assert.deepEqual(spottingBlocks(data, size)[0].bbox, [5, 2, 45, 30]);
+  const padded = { ...data, spotting_input_size: [200, 200], spotting_padding: [10, 20],
+    boxes: [...data.boxes, [0, 0, 200, 40], [180, 0, 200, 200]] };
+  assert.deepEqual(spottingBlocks(padded, size), [
+    { type: "text", content: "", order: 1, bbox: [0, 0, 35, 10] },
+  ]);
+  assert.deepEqual(padded.boxes, [[10, 4, 90, 60], [0, 0, 200, 40], [180, 0, 200, 200]]);
+  assert.deepEqual(spottingBlocks(padded, null), []);
+});
+
+test("spotting pairs labels before and after the API drops boxes inside margins", () => {
+  const loc = (...values) => values.map(v => `<|LOC_${v}|>`).join("");
+  const data = {
+    task: "spotting", spotting_input_size: [200, 200], spotting_padding: [10, 20],
+    result: `legacy [[20,40,120,140]]\nedge [[180,0,200,200]]\nword${loc(250,250,750,250,750,750,250,750)}\nmargin${loc(0,0,100,0,100,500,0,500)}`,
+  };
+  const legacy = [20, 40, 120, 140], word = [250, 250, 750, 750];
+  for (const boxes of [[legacy, word], [legacy, [180, 0, 200, 200], word, [0, 0, 100, 500]]]) {
+    assert.deepEqual(spottingBlocks({ ...data, boxes }, { width: 80, height: 60 }), [
+      { type: "text", content: "legacy", order: 1, bbox: [0, 0, 50, 50] },
+      { type: "text", content: "word", order: 2, bbox: [15, 5, 65, 55] },
+    ]);
+  }
+});
+
 test("spotting discards invalid LOC groups without shifting labels", () => {
   const loc = (...values) => values.map(v => `<|LOC_${v}|>`).join("");
   const bad = loc(0, 0, 1500, 0, 1500, 1000, 0, 1000);
   const infinite = loc("9".repeat(400), 0, 1, 0, 1, 1, 0, 1);
-  assert.deepEqual(spottingRegions(`bad${bad} huge${infinite} good${loc(1, 2, 3, 2, 3, 4, 1, 4)}`), [
+  const crossed = loc(1, 2, 3, 4, 1, 4, 3, 2);
+  const flat = loc(1, 2, 3, 2, 3, 2, 1, 2);
+  assert.deepEqual(spottingRegions(`bad${bad} huge${infinite} crossed${crossed} flat${flat} good${loc(1, 2, 3, 2, 3, 4, 1, 4)}`), [
     { text: "good", box: [1, 2, 3, 4] },
   ]);
+});
+test("backend label distinguishes CPU and legacy health", async () => {
+  const { backendInfo } = await import("../dist/assets/models.js");
+  assert.deepEqual(backendInfo({vllm: "reachable"}), {name:"vllm", status:"reachable"});
+  assert.deepEqual(backendInfo({vllm:"disabled", inference_backend:"llama.cpp", backend_status:"unreachable"}),
+    {name:"llama.cpp", status:"unreachable"});
 });

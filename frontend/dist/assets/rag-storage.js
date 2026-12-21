@@ -1,4 +1,4 @@
-import { formatBytes } from "/assets/models.js?v=11";
+import { formatBytes, partialOcr } from "/assets/models.js?v=11";
 import { node, iconButton, tableView, readableDate, failure, downloadBlob, archivePages } from "/assets/storage.js";
 import { isRagRefined, isRagListed } from "/assets/rag-names.js";
 
@@ -162,6 +162,7 @@ export function mountRagStorage(root, api, { onSelect, onClear } = {}) {
               return;
             }
             const parent = detail.data.manifest?.source?.original_name || archive.filename || "Original filename unavailable";
+            archive.partial_ocr = partialOcr(archive) || partialOcr(detail.data.manifest);
             for (const file of detail.data.files) {
               if (isRagListed(file.name)) rows.push({ file, parent, archive });
             }
@@ -213,7 +214,7 @@ export function mountRagStorage(root, api, { onSelect, onClear } = {}) {
     if (controller.signal.aborted || !active) return done();
     let value;
     try { value = JSON.parse(contents); } catch { /* Invalid stored JSON is reported below. */ }
-    if (!onSelect?.(value, { ...file, sha256: result.sha256 }, parent)) {
+    if (!onSelect?.(value, { ...file, sha256: result.sha256 }, parent, archive.partial_ocr)) {
       const text = "This file is not a valid JSON RAG document.";
       message("file-status", ["Selection of ", node("span", file.name, "literal"), ` failed: ${text}`], true);
       return done();

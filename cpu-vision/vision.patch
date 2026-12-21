@@ -1,0 +1,28 @@
+--- a/tools/mtmd/mtmd-subcontext.cpp
++++ b/tools/mtmd/mtmd-subcontext.cpp
+@@ -80,0 +81,4 @@
++    if (!device) {
++        device = ggml_backend_dev_by_name("BLAS");
++        GGML_ASSERT(device);
++    }
+@@ -91,0 +96 @@
++        mtmd_backend_cpu_set_n_threads(backend, std::max(1, n_threads));
+@@ -2615,0 +2621,3 @@
++#ifdef SDM_PROFILE_VISION
++#include "profile.inc"
++#else
+@@ -2616,0 +2625 @@
++#endif
+--- a/ggml/src/ggml-cpu/ops.cpp
++++ b/ggml/src/ggml-cpu/ops.cpp
+@@ -9202,0 +9203,3 @@
++#ifndef SDM_REFERENCE_VISION
++static void vision72_original(
++#else
+@@ -9203,0 +9207 @@
++#endif
+@@ -9508,0 +9513,4 @@
++
++#ifndef SDM_REFERENCE_VISION
++#include "vision72.inc"
++#endif

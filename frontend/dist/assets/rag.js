@@ -15,6 +15,7 @@
     table_header_missing: "No declared table headers are available for repetition.",
     table_header_first_row: "The first row is repeated as a header by your explicit policy.",
     table_representation: "A table was split into cells with row and column coordinates.",
+    table_index_rows: "A table of contents was divided between rows; every entry kept its page reference.",
     split_inside_code_line: "A code line had to be split to respect the token budget.",
     protected_block_overflow: "A protected block exceeds the budget under the selected non-strict policy.",
   };
@@ -80,7 +81,7 @@
           <label class="rag-field">Page margins <select id="rag-margins"><option value="metadata">Metadata</option><option value="text">Include in text</option></select></label>
           <label class="rag-field">Table headers <select id="rag-headers"><option value="declared">Declared headers only</option><option value="first_row">First row (your assumption)</option><option value="none">Do not repeat headers</option></select></label>
           <label class="rag-check"><input id="rag-strict" type="checkbox" checked> Strict token limit</label>
-          <label class="rag-check"><input id="rag-tables" type="checkbox" checked> Keep tables whole</label>
+          <label class="rag-check"><input id="rag-tables" type="checkbox" checked> Keep data tables whole</label>
           <label class="rag-check"><input id="rag-code" type="checkbox" checked> Keep code blocks whole</label>
           <label class="rag-field">Source ID (optional) <input id="rag-source-id" type="text"></label>
           <label class="rag-field">Language (optional, e.g. it) <input id="rag-lang" type="text" placeholder="Not inferred"></label>

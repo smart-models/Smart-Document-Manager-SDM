@@ -2,7 +2,15 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    FiniteFloat,
+    PositiveInt,
+    ValidationError,
+    model_validator,
+)
 
 from ocr_mcp.errors import ToolError
 from ocr_mcp.inputs_rag_storage import RagPlanEntryField
@@ -41,6 +49,15 @@ class BlockPayload(ResponseModel):
     polygon: list[list[FiniteFloat]] | None = None
 
 
+class GeometryPayload(ResponseModel):
+    """Validate the requested page rectification and the layout warp estimates."""
+
+    rectify_requested: bool
+    warp_params: list[FiniteFloat | None] | None = Field(
+        default=None, min_length=5, max_length=5
+    )
+
+
 class PagePayload(ResponseModel):
     """Validate one page result or its isolated OCR failure."""
 
@@ -52,6 +69,7 @@ class PagePayload(ResponseModel):
     images: list[str] | None = None
     image_names: list[str] | None = None
     error: str | None = None
+    geometry: GeometryPayload | None = None
 
 
 class ParsePayload(ResponseModel):
@@ -70,9 +88,24 @@ class OcrPayload(ResponseModel):
     result: str
     task: Literal["ocr", "table", "formula", "chart", "spotting", "seal"]
     boxes: list[Box] | None = None
+    spotting_input_size: list[PositiveInt] | None = Field(
+        default=None, min_length=2, max_length=2
+    )
+    spotting_padding: list[PositiveInt] | None = Field(
+        default=None, min_length=2, max_length=2
+    )
     model_name: str
     processing_time_ms: Nonnegative
     warnings: list[WarningPayload]
+
+    @model_validator(mode="after")
+    def check_spotting_canvas(self):
+        """Require PNG dimensions before interpreting source margins."""
+        if self.spotting_padding and (
+            self.task != "spotting" or not self.spotting_input_size
+        ):
+            raise ValueError("Margins require a spotting input size")
+        return self
 
 
 class AutotunePayload(ResponseModel):
@@ -92,6 +125,8 @@ class HealthPayload(ResponseModel):
     status: Literal["healthy", "degraded"]
     mode: Literal["ocr", "archive_only"] = "ocr"
     vllm: Literal["reachable", "unreachable", "disabled"]
+    inference_backend: Literal["vllm", "llama.cpp", "none"] | None = None
+    backend_status: Literal["reachable", "unreachable", "disabled"] | None = None
     ocr_enabled: bool = True
     model: str
     pipeline_version: str

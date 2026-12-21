@@ -131,6 +131,13 @@ before `%PDF-`, matching the API.
 
 ## Behaviour contracts
 
+For CPU, health can report `vllm=disabled` with `inference_backend=llama.cpp`.
+Use `backend_status`, overall status and OCR enablement for readiness. Degraded
+CPU inference is refused before a POST. Older health payloads still validate.
+The CPU overlay sets `MCP_HTTP_TIMEOUT` and `MCP_CHUNK_HTTP_TIMEOUT` from
+`MCP_CPU_HTTP_TIMEOUT` and `MCP_CPU_CHUNK_HTTP_TIMEOUT` respectively.
+For long jobs, allow the same time in the calling client's read deadline.
+
 `tool_map.py` maps the OCR, storage, RAG and Office API surface to fourteen tools and
 `/metrics` to `ocr://metrics`. Hidden browser routes and framework documentation
 are explicitly acknowledged. `client.py` owns every upstream HTTP request;
@@ -141,6 +148,12 @@ the package.
 
 `ocr_parse_document` supports every parse option including `json_rag`.
 `ocr_recognize_image` supports ocr, table, formula, chart, spotting and seal.
+For spotting, `spotting_input_size` gives the sent PNG width and height in
+pixels when available. Legacy rectangles use these pixels and LOC boxes use
+0–1000 units. Optional `spotting_padding` gives horizontal and vertical margins
+per side in upright source pixels. Scale both formats to the padded canvas,
+subtract the margins and clip to the upright original. Empty text and boxes
+mean no regions were detected.
 Both return full structured content alongside Markdown or JSON text. Page errors
 and warnings survive, `layout_low_confidence` and `table_suspect` included; when
 a `json_rag` export names pages in `metadata.low_layout_confidence_pages` or
@@ -149,10 +162,26 @@ carry no mark. Clients that read structured content (Claude Code) show
 that instead of the text, so a JSON presentation is compact. When the client
 sends a progress token, `ocr_parse_document` tags the parse with a
 `progress_id`, polls `/parse/progress/{progress_id}` every two seconds and
-relays page counts as MCP progress notifications, ending with a completion
-report; a failed poll never changes the result.
+relays increasing page counts as MCP progress notifications. A failed poll
+never changes the result. A final count inferred from a partial response
+uses `partial`. Check the payload even when the counter reached its total.
 
-`ocr_create_rag_chunks` is explicit and optional. Existing `parsed_document`
+Markdown marks **Partial OCR** for failed, unprocessed or truncated pages,
+truncated or unverified generations and invalid or incomplete spotting
+coordinates. HTTP 200 preserves usable text and diagnostics. With
+`json_rag_incomplete_ocr`, requested `json_rag` is null and no such file is
+archived. Recovery exports with failed or unprocessed pages and page prefixes
+remain partial. Check `metadata.partial_ocr`, `failed_pages` and
+`unprocessed_pages`. Archive `complete` describes file writes only.
+
+`ocr_create_rag_chunks` checks the archive manifest before fetching a
+`source_key`, including warnings that older `partial_ocr` flags missed.
+Incomplete OCR blocks indexing (`incomplete_ocr`). Only a healthy page
+prefix may be accepted explicitly, with `accept_truncated=true` on parsed
+input or `max_pages` on document input. Stored parses must cover every page
+declared by the manifest. A legacy manifest can lack a count. On
+`/parse/chunks` the `X-OCR-Scope` header identifies page prefixes even when
+`metadata_fields` omits document context. Existing `parsed_document`
 JSON uses `/chunk` without another OCR or model health check; PDF/image/Office input
 uses `/parse/chunks` once. Its complete structured result follows the bundled
 `rag.schema.json`; both text presentations contain only a bounded summary.
@@ -162,8 +191,11 @@ parse's `layout_low_confidence` and `table_suspect` warnings (at most the first
 parse to read them from, since `/parse/chunks` returns no parse warnings: with
 storage enabled they are in the archive manifest, otherwise parse first with
 `ocr_parse_document` and chunk that result.
-Sections, exact PaddleOCR counts, table/code protections and strict overflow
-follow the API. On strict conflict, choose a larger budget, allowed splitting,
+With the default protections, data tables and code blocks stay whole. An
+oversized table of contents can split between row groups if each group fits.
+Otherwise the whole index follows the protected-table budget policy. With
+`preserve_tables=false`, an oversized cell can use a figure's meaningful `alt`
+text. Its source span points to the original image tag in the parse JSON. On strict conflict, choose a larger budget, allowed splitting,
 or explicitly permissive overflow; the tool never changes options by itself.
 MCP byte limits direct the caller to REST, not a fictional result file.
 
@@ -184,6 +216,18 @@ drop the manifest's `artifacts` list and each image entry's `key`, which repeat
 previews Office documents as base64 PDF when the result fits the configured
 byte limit. `ocr_check_health` adds an `mcp` object: this server's
 `input_roots`, `max_file_bytes` and `max_request_body_bytes`.
+
+For a GPU group the same public `/health` preflight applies to all inference
+tools. The coordinator requires every selected worker at initial startup.
+After that, `healthy` means at least one pair can serve requests. A busy
+worker is still healthy. With no reachable pair the status is `degraded`,
+so MCP refuses inference before sending any POST. A timed-out POST is never
+resubmitted to another device. When `ocr_check_health` returns
+`autotune.action="per_worker"`, compare `gpu_workers_ready` with
+`gpu_workers_total` using `ocr_get_stats`. Its `gpu_workers_busy` count
+can include ready workers. MCP calls only the public API and never selects a
+device. Engine counters from `/stats?gpu_engines=true` are available to
+authenticated REST clients separately.
 
 When the OCR API runs in archive-only mode (`stack.* up --archive-only` /
 `-ArchiveOnly`: no `vllm-paddleocr`, no GPU), `/health` reports

@@ -110,6 +110,21 @@ test('copy falls back to selecting the command when clipboard access fails', asy
   expect(await page.evaluate(() => getSelection().toString())).toContain('Copy-Item');
 });
 
+test('environment counts match the listed settings before JavaScript runs', async ({ browser }) => {
+  const page = await browser.newPage({ javaScriptEnabled: false });
+  try {
+    await page.goto(guide('environment'));
+    const total = await page.locator('[data-env-name]').count();
+    await expect(page.locator('#parameter-count')).toHaveText(`${total} settings`);
+    for (const group of await page.locator('.parameter-group').all()) {
+      const count = await group.locator('[data-env-name]').count();
+      await expect(group.locator('summary > small')).toHaveText(`${count} setting${count === 1 ? '' : 's'}`);
+    }
+  } finally {
+    await page.close();
+  }
+});
+
 test('environment filtering, hash reveal and print restore hidden search state', async ({ page }) => {
   await page.goto(guide('environment'));
   const total = await page.locator('.parameter').count();

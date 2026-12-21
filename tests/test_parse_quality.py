@@ -90,8 +90,19 @@ async def test_low_layout_score_is_a_page_warning():
     assert warning["code"] == "layout_low_confidence"
     assert warning["severity"] == "warning"
     assert warning["target"] == {"field": "page", "index": 0}
-    assert warning["details"] == {"layout_score": 0.34, "threshold": 0.5}
+    assert warning["details"] == {"layout_score": 0.34, "threshold": 0.55}
     assert "Page 1" in warning["message"]
+
+
+@pytest.mark.parametrize(("score", "warned"), [(0.549, True), (0.55, False)])
+async def test_layout_threshold_is_the_pp_doclayoutv4_one(score, warned):
+    # 0.55: the lowest healthy PP-DocLayoutV4 page of the OmniDocBench tuning
+    # split scored 0.554 (docs/verification/paddleocr-vl-1.8/layout-scores.md).
+    quality = {"layout_score": score, "suspects": []}
+    body = (await parse_pdf(app(quality), 1)).json()
+
+    codes = [warning["code"] for warning in body["warnings"]]
+    assert (codes == ["layout_low_confidence"]) is warned
 
 
 async def test_unknown_layout_score_is_not_a_warning():
@@ -120,6 +131,18 @@ async def test_suspect_block_is_a_table_suspect_warning(reread, severity):
     assert warning["target"] == {"field": "page", "index": 1}
     assert warning["details"] == suspect(reread)
     assert "Page 2" in warning["message"] and "block 1" in warning["message"]
+
+
+@pytest.mark.parametrize("outcome", ["kept", "rejected", "skipped", "off"])
+async def test_overlapping_note_warning_describes_the_reread(outcome):
+    details = suspect(outcome, reason="footnote_overlap")
+    flagged = {"layout_score": 0.9, "suspects": [details]}
+    body = (await parse_pdf(app(flagged), 1)).json()
+    [warning] = body["warnings"]
+    assert warning["code"] == "table_suspect"
+    assert warning["details"] == details
+    assert "footnote" in warning["message"]
+    assert warning["severity"] == ("info" if outcome == "kept" else "warning")
 
 
 async def test_flagged_pages_are_listed_in_json_rag_metadata_and_never_in_a_chunk():

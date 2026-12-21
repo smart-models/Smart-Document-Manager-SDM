@@ -13,7 +13,7 @@
 for the `vllm-paddleocr` service. At container start it probes the visible
 NVIDIA GPU, selects memory/concurrency/dtype parameters, writes an atomic
 hardware manifest to the shared `ocr-runtime-profile` volume, and `os.execvp`s
-`vllm serve` for `PaddlePaddle/PaddleOCR-VL-1.6`.
+`vllm serve` for `PaddlePaddle/PaddleOCR-VL-1.8`.
 
 **What it is not:** the OCR pipeline or HTTP coordinator (`ocrserver/` owns
 layout detection, reading order, and API budgets). It does not run calibration
@@ -34,8 +34,10 @@ runs in the `ocr-api` container after `vllm-paddleocr` becomes healthy.
    Memory uses estimated weights/runtime/KV needs capped by free VRAM; max
    sequences is 16 below 16 GiB, 32 from 16 GiB and 64 from 24 GiB.
 3. **Immutable model revision pin.** `DEFAULT_MODEL_REVISION`
-   (`c5630abae1d940eafe0697512a0325494b02ab42`) is passed to `--revision` so a
-   cold start never pulls a moving upstream branch.
+   (`104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5`) is passed to `--revision` so a
+   cold start never pulls a moving upstream branch. When upgrading from 1.6,
+   clear an explicit 1.6 `OCR_VLLM_MODEL_REVISION` override to use the 1.8
+   default. A revision override must exist in the selected model repository.
 4. **Trusted per-request multimodal kwargs.** The generated command includes
    `--trust-request-mm-kwargs` because `ocrserver/vllm_client.py` sends
    `mm_processor_kwargs` (`min_pixels`/`max_pixels`) on every request; the only
@@ -76,7 +78,7 @@ Configured via `.env` and `compose.yml` (Sections 02 and 09):
 | `OCR_VLLM_IMAGE` | `ocr-vllm:0.32.0-security` | Image tag run by `vllm-paddleocr` |
 | `OCR_VLLM_PORT` | `8080` (internal) | Container listener port (`OCR_VLLM_DOCS_PORT=8081` on host loopback) |
 | `OCR_VLLM_SERVED_MODEL_NAME` | empty → `PaddleOCR-VL-0.9B` | `--served-model-name` alias expected by `ocr-api` |
-| `OCR_VLLM_MODEL_REVISION` | `c5630abae1d940eafe0697512a0325494b02ab42` | Immutable Hugging Face revision passed to `--revision` |
+| `OCR_VLLM_MODEL_REVISION` | empty → `104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5` (PaddleOCR-VL 1.8) | Immutable Hugging Face revision passed to `--revision`; `ocr-api` resolves the same default |
 | `OCR_VLLM_GPU_MEM_UTIL` | empty (hardware-selected) | Override `--gpu-memory-utilization` (`(0, 1]`), checked against known free VRAM and estimated minimum footprint |
 | `OCR_VLLM_MAX_NUM_SEQS` | empty (tier-selected) | Override `--max-num-seqs` |
 | `OCR_VLLM_MAX_NUM_BATCHED_TOKENS` | empty → `16384` | Positive integer `--max-num-batched-tokens` |
@@ -91,13 +93,37 @@ Configured via `.env` and `compose.yml` (Sections 02 and 09):
 - Temporary manifest files are fsynced and `chmod`ded to `0o644` before atomic
   `os.replace`, because `vllm-paddleocr` runs as root while `ocr-api` reads the
   shared volume as unprivileged UID `1000`.
-- A manifest write failure logs a warning and does not block `vllm serve` from
-  starting; `ocr-api` falls back to its own GPU probe if the file is absent.
+- A live launch requires a detected GPU with compute capability 7.5 or
+  higher. Check Paddle layout support separately on each architecture.
+  Stage 1 invalidates old metadata before launch. The version 2 manifest
+  includes the selected UUID, exact memory readings and final engine flags.
+  A managed launch fails on publication failure or a mismatched runtime ID.
+  At a managed restart the last published manifest moves to a sibling file
+  with suffix `.previous`. Within one generation, changing the device,
+  launch command, vLLM version or runner blocks startup. A resident layout
+  predictor can lower the free memory reading. Drain and restart the whole
+  pair through the launcher to recalculate the limits with a new generation.
+- With `OCR_TUNING_OBJECTIVE=throughput`, measure at cold startup. Reserve
+  `OCR_LAYOUT_GPU_MEMORY_MB` (default 3584 MiB) once. Cap vLLM by 90% of
+  total, 92% of free and free minus layout, taking the smallest. Search
+  targets of 4, 6 and 8.5 GiB allow at most 16, 32 and 64 sequences within
+  the hardware tier. Below the first target try one sequence only if the
+  rounded allocation still covers 3.5 GiB. Lower budgets fail at startup.
+  A higher explicit fraction or sequence count cannot bypass these limits.
 - Stage 2 fingerprints the command digest and runner selection as well as the
   tier and effective measurement settings. Changed engine flags invalidate reuse.
 - The published host port (`127.0.0.1:${OCR_VLLM_DOCS_PORT:-8081}`) exposes vLLM's
   OpenAI-compatible API and `/metrics` without bearer authentication; keep it
   bound to loopback.
+
+### Independent engines in a GPU group
+
+With the experimental `OCR_GPU_DEVICES` launcher mode, each selected index
+gets its own private engine, worker, runtime manifest, cache and tuning profile.
+Each pair sees just one local GPU at index 0. The assigned GPU UUID and runtime
+generation must match at startup. The coordinator uses HTTP and reserves no GPU.
+Each model needs enough free memory on its own device. Model ports are internal.
+Benchmark each card alone before comparing the group on the same host.
 
 ## Capabilities and limits
 
@@ -106,8 +132,7 @@ override individual flags via `.env`, and inspect the selected
 tier in `/app/runtime/vllm-hardware.json` or `GET /health`.
 
 **You cannot:** run `vllm-paddleocr` without an NVIDIA GPU and container runtime,
-spread one stack across several GPUs (it reserves only `OCR_GPU_DEVICE`, shared
-with `ocr-api`), or rely on `OCR_SERVER_API_TOKENS` to authenticate direct host requests to port
+combine VRAM from different cards for a single replica, or rely on `OCR_SERVER_API_TOKENS` to authenticate direct host requests to port
 `8081`.
 
 ## Recipes
@@ -141,9 +166,10 @@ docker build --check -f Dockerfile.vllm .
 
 ## Invariants
 
-- `MODEL = "PaddlePaddle/PaddleOCR-VL-1.6"` and `DEFAULT_MODEL_REVISION` remain
-  pinned and synchronized across `vllm/stage1_entrypoint.py`,
-  `ocrserver/autotune/tiers.py`, `compose.yml`, and `.env.example`.
+- `DEFAULT_MODEL_REPO` and `DEFAULT_MODEL_REVISION` are defined once, in
+  `ocrserver/autotune/tiers.py`; `vllm/stage1_entrypoint.py` imports them
+  (`MODEL` is an alias), and `compose.yml` and `.env.example` pass the revision
+  through empty so `vllm-paddleocr` and `ocr-api` resolve the same snapshot.
 - `Dockerfile.vllm` remains digest-pinned and verified against
   `requirements/inventory.json` by `tests/test_dependency_inventory.py`.
 

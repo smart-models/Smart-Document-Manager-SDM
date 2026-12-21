@@ -26,10 +26,17 @@
 *.bash text eol=lf
 *.ps1 text eol=lf
 Dockerfile text eol=lf
+Dockerfile.cpu text eol=lf
 Dockerfile.vllm text eol=lf
+Dockerfile.vllm-033 text eol=lf
+.env.example text eol=lf
 .dockerignore text eol=lf
 .gitattributes text eol=lf
 .gitignore text eol=lf
+
+# Keep the bytes checked by the calibration and console manifests on Windows.
+calibration/fonts/LICENSE text eol=lf
+frontend/dist/assets/vendor/katex/LICENSE text eol=lf
 
 # Preserve binary assets byte-for-byte.
 *.png binary

@@ -23,7 +23,7 @@ Client / Console / MCP ──► ocr_server.py + ocrserver/ (FastAPI, :8020) ─
 
 1. **Document parsing (`/parse`)** — validate PDF, image, or Office/OpenDocument
    bytes, convert Office files via headless LibreOffice, rasterize PDF pages
-   within pixel budgets, run layout analysis (`PP-DocLayoutV3`, on the GPU via
+   within pixel budgets, run layout analysis (`PP-DocLayoutV4`, on the GPU via
    `paddlepaddle-gpu`, capped by `OCR_LAYOUT_GPU_MEMORY_MB`) and
    block recognition against `vllm-paddleocr`, normalize Markdown/tables, and
    optionally build `json_rag` structure.
@@ -100,7 +100,9 @@ Client / Console / MCP ──► ocr_server.py + ocrserver/ (FastAPI, :8020) ─
 | [`../autotune_entrypoint.py`](../autotune_entrypoint.py) | Container entrypoint: runs or reuses `autotune/` calibration, then `os.execvp` into Uvicorn | Pre-start calibration lifecycle or vLLM metric polling changes |
 | `config.py` | `Settings` dataclass, validation invariants, and environment/profile precedence | Any `OCR_*` or `MAX_FILE_BYTES` setting is added or changed |
 | `schemas.py` | Pydantic request/response models (`ParseJsonRequest`, `ParseResponse`, `OcrJsonRequest`, `OcrResponse`), warning builders, OpenAPI multipart helpers | Public REST JSON contracts or task enums change |
-| `pipeline_backend.py` | `PipelineBackend`: orchestrates `PP-DocLayoutV3` layout detection, reading order, crop dispatch to `vllm-paddleocr`, and page assembly | Layout-to-VLM orchestration or concurrency lanes change |
+| `pipeline_backend.py` | `PipelineBackend`: orchestrates `PP-DocLayoutV4` layout detection (quadrilaterals, reading order, optional page rectification chosen per call by `rectify_for`), crop dispatch to `vllm-paddleocr`, and page assembly | Layout-to-VLM orchestration or concurrency lanes change |
+| `layout_filter.py` | The one PaddleX internal SDM wraps: before PaddleOCR-VL's layout overlap filter, drops a non-framing box that holds 90% of a table and scores below it, so the table is not replaced (`install` wraps it once per process) | Layout overlap handling or the PaddleX version changes |
+| `page_geometry.py` | Reproduces the first reading's crop of a block (quadrilateral, page rectification) for its second reading with PaddleX's `CropByBoxes` | Second-reading crops or rectification change |
 | `quality.py` | Pure rules that mark a badly read page or block: layout score, reading-loop signs on table and list blocks, the second reading's size and its acceptance check; thresholds are constants with their evidence named | A `layout_low_confidence` or `table_suspect` rule or threshold changes |
 | `vllm_client.py` | Async OpenAI-compatible client for `vllm-paddleocr`, circuit breaker, retries, and token usage extraction | Upstream vLLM request parameters or circuit-breaker rules change |
 | `element_ocr.py` | Image decoding, DecompressionBomb/multiframe guards, spotting upscaling/parsing, and element task prompts | `/ocr` image handling or spotting coordinates change |
@@ -119,7 +121,7 @@ Client / Console / MCP ──► ocr_server.py + ocrserver/ (FastAPI, :8020) ─
 | Method & Path | Auth required? | Purpose |
 |---|---|---|
 | `GET /health` | No | Liveness, `mode` (`ocr` or `archive_only`), upstream `vllm-paddleocr` reachability (`reachable`, `unreachable`, or `disabled` in archive-only mode), `ocr_enabled`, active autotune profile, and storage status |
-| `GET /stats` | Yes (when token set) | Queue depths, active requests, circuit-breaker state, and cumulative counters |
+| `GET /stats` | Yes (when token set) | Acquired parse slots, active requests and, in group mode, GPU worker counts. |
 | `GET /metrics` | Yes (when token set) | Prometheus text metrics (`ocr://metrics` in MCP) |
 | `POST /parse` | Yes (when token set) | Parse a PDF, image, or Office document (multipart upload or JSON base64) into structured pages, blocks, Markdown, and optional `json_rag` |
 | `GET /parse/progress/{progress_id}` | Yes (when token set) | In-memory progress of a multipart `/parse` that sent `progress_id` (state, page/block counters, ETA); rate-limit exempt for console polling; `404` unknown/expired, `422` malformed id |
@@ -164,7 +166,11 @@ descriptions live in [`.env.example`](../.env.example) and
   `OCR_VLLM_URL`, `OCR_VLLM_SERVED_MODEL`, `OCR_VLLM_MODEL_REVISION`.
 - **Reading quality**: `OCR_TABLE_REREAD` (empty in the template; the default,
   `true`, is set in `config.py` alone) reads a looping table or list block a
-  second time; `false` only warns.
+  second time; `false` only warns. `OCR_LAYOUT_RECTIFY` (`auto`, `on` or `off`;
+  empty in the template, default `off` in `config.py`) requests PP-DocLayoutV4
+  page rectification for image uploads only, for every page, or never. Startup
+  calibration reads pages as `/parse` does, with both settings, and both are in
+  the autotune fingerprint: changing either recalibrates once.
 - **S3 storage (`OCR_STORAGE_*`, `OCR_S3_*`)**: `OCR_STORAGE_ENABLED`,
   `OCR_STORAGE_BROWSER_ENABLED`, `OCR_S3_ENDPOINT`, `OCR_S3_BUCKET`, writer and
   browser credentials.
@@ -172,6 +178,43 @@ descriptions live in [`.env.example`](../.env.example) and
   both storage roles enabled and is normally set by `compose.archive-only.yml`.
 
 ## Behaviour contracts
+
+Experimental CPU mode selects local PP-DocLayoutV4 and a private llama.cpp
+endpoint. One shared slot serializes documents and elements. Autotune is
+disabled. Health reports `inference_backend=llama.cpp` and a distinct
+`backend_status`. A failed model probe gates inference with 503 until
+recovery. Check generation warnings before accepting a complete page.
+The CPU Compose overlay sets the API page and request deadlines to 300 and
+1,800 seconds by default. Both CPU and GPU can return a complete page with
+missing table rows or merged columns. Check the source grid and totals
+before using numerical results, even in the absence of warnings.
+
+- The API reads the engine sequence limit from the validated Stage-1
+  manifest. A conflicting explicit setting fails startup. For an external
+  server without a manifest the default is 16. The shared admission limit
+  remains the smaller of this cap and `OCR_VL_MAX_INFLIGHT`. An incompatible
+  cached profile is discarded in full. Calibration and serving both respect
+  the limit even when autotune fails or is disabled.
+- For GPU layout, `OCR_TUNING_OBJECTIVE=balanced` limits automatic VL
+  concurrency per document to half the engine sequences, rounded down,
+  while retaining the safe baseline of up to two lanes. `throughput` can
+  use the full engine capacity. Both searches stop at 64 lanes. Explicit
+  `OCR_VL_LANES` fixes the count up to the engine limit. GPU `throughput`
+  ranks multi-region reports and guards performance on all four PDFs and
+  the full workload. Quick mode runs the measured candidates in opposite
+  orders across two passes when time permits. When only the overall rate
+  is unstable, it can recheck the baseline once and give one faster
+  candidate a third pass if recovery is possible within the budget.
+  All measured passes count. `balanced` scores all four PDFs and
+  accounts for short image reads. The
+  [calibration guide](../calibration/README.md#gpu-workload-and-scoring)
+  describes the measurements and checks applied before saving a profile.
+- PDF blocks render into owned contiguous BGR arrays under the PDFium lock.
+  Embedded PNGs are encoded for responses requesting images and for active
+  archive captures. The element route is unchanged. The Prometheus histogram
+  `ocr_pipeline_phase_seconds` measures wall time for document wait, render,
+  block, BGR preparation, extraction and reread. The block duration includes
+  inner phases. Do not sum overlapping durations.
 
 - **Bearer authentication (`OCR_SERVER_API_TOKENS`)** parses `token:label`
   entries at startup (malformed or duplicate entries fail fast without echoing the
@@ -186,6 +229,38 @@ descriptions live in [`.env.example`](../.env.example) and
   document content. Uvicorn's access lines drop the query string too, since
   storage prefixes and keys include the original file name. Only `/`, `/health`, `/assets/*` (when frontend is enabled),
   and `/docs`, `/redoc`, `/openapi.json` (when Swagger is enabled) bypass bearer auth.
+- **Chunking accepts only a tokenizer that counts exactly like the local one.**
+  `/chunk`, `/parse/chunks` and storage refinement compare the document's
+  `usage.tokenizer` (`repo@revision`) with the loaded local tokenizer. For the
+  active repository the revision must resolve in the local cache to the loaded
+  snapshot (a branch such as `main` is accepted through its `refs` entry). For
+  another repository only a pinned 40-hex commit listed in
+  `token_count.KNOWN_TOKENIZER_SHA256` with the same `tokenizer.json` SHA-256 is
+  accepted, without looking up that snapshot; PaddleOCR-VL 1.6 and 1.8 share
+  that file, so archives of either version chunk on a server running the other.
+  Anything else is `422 tokenizer_mismatch`. When the served model's pinned
+  snapshot is not cached (an archive-only start right after an upgrade never
+  downloads it), a cached pinned snapshot whose `tokenizer.json` hashes to the
+  same SHA-256 stands in for it; the reported identity stays the served one.
+- **Block geometry stays in the received page's pixels; rectification only
+  straightens the crops.** `bbox` is always the rectangle `[x1, y1, x2, y2]`;
+  `polygon` is the PP-DocLayoutV4 quadrilateral (or a contour when Paddle
+  gives one). With `OCR_LAYOUT_RECTIFY` requesting it for a page (`auto`: image
+  uploads only), Paddle decides per page whether to rotate or warp each region
+  crop before recognition; coordinates are never transformed. Each page reports
+  `geometry`: `rectify_requested` and the five layout estimates `warp_params`
+  (`[roll_deg, quadrant_conf, shear_deg, kx, ky]`, non-finite values `null`),
+  or `null` when Paddle reports neither. A suspect block's second reading
+  (`OCR_TABLE_REREAD`) uses the same orientation and rectification decision
+  as the first.
+- **A weaker box never replaces a confident table.** PaddleOCR-VL keeps the
+  larger of two heavily overlapping layout boxes, whatever their scores. Before
+  that filter, `layout_filter` drops a box that is not itself a framing region
+  (table, image, chart, seal, header or footer image), holds 90% or more of a
+  table and scores below it. Without it a low-scored text box over a sparse
+  page swallowed a table and read its rows twice. The page's layout result
+  keeps every detected box. `tests/test_layout_filter_paddlex.py` pins the
+  patch point inside the `ocr-api` image.
 - **Per-page failures do not crash `/parse`.** If one page times out or fails VLM
   recognition, `/parse` records a structured page error and warning while
   returning results for the remaining pages.
@@ -198,8 +273,39 @@ descriptions live in [`.env.example`](../.env.example) and
   A block that exceeds its own `OCR_PAGE_TIMEOUT` share with budget left yields
   `page_failed` pages and the next block runs. A client disconnect interrupts
   the running block, starts no other and skips the archive.
+- **Spotting reports the sent PNG size.** Only `/ocr` with `task=spotting`
+  includes `spotting_input_size` as `[width, height]` after EXIF orientation
+  and resizing. `boxes` keeps legacy rectangles in PNG pixels followed by LOC
+  envelopes in 0–1000 units. Large landscape label crops on CPU can include
+  `spotting_padding` as `[x, y]` per side in upright source pixels. Scale to
+  `(width + 2*x, height + 2*y)`, subtract the margins and clip to the upright
+  original. Absent padding means zero. Text without coordinates, coordinates alone and invalid regions
+  trigger warnings. Empty text and boxes mean no regions were detected.
+- **Successful delivery can contain partial OCR.** A page error or a warning
+  with code `page_failed`, `pages_unprocessed`, `pages_truncated`,
+  `generation_truncated`, `generation_unverified`, `spotting_invalid_coordinates`
+  or `spotting_incomplete_coordinates` sets the archive's `partial_ocr` flag.
+  `complete` still means the archive write finished. Archive listings and
+  details also check earlier manifests for these warnings without rewriting
+  stored files. Parse progress ends in `partial`. The HTTP 200 response retains
+  the last available text. On CPU and GPU, `/ocr` reports a token limit as
+  `generation_truncated` and any other missing or unconfirmed stop as
+  `generation_unverified`. For an unfinished document generation, see the
+  warning's zero-based page index, block ID, stage and finish reason.
+- **Indexing requires verified recognition.** On a truncated or unverified
+  generation, `/parse` with `json_rag=true` returns `json_rag: null` and
+  `json_rag_incomplete_ocr`. The archive retains `json_ocr.json` and omits
+  `json_rag.json`. Page-level recovery exports remain available with
+  `metadata.partial_ocr=true`, `failed_pages` and `unprocessed_pages`.
+  Both `/chunk` and `/parse/chunks` reject incomplete OCR with HTTP 422
+  `incomplete_ocr`. An explicit `max_pages` or `accept_truncated=true` can
+  accept a healthy `page_prefix` only. External JSON without a declared
+  prefix can select nonconsecutive pages and retains scope `provided_document`.
+  Successful `/parse/chunks` responses include `X-OCR-Scope` with
+  `page_prefix` or `complete_document`, even when `metadata_fields` excludes
+  `document_context`. The requested JSON projection is preserved.
 - **Reading quality is checked and reported, and a looping block is read a second time.**
-  `quality.py` judges every parsed page. A median layout-box score under 0.5
+  `quality.py` judges every parsed page. A median layout-box score under 0.55
   yields `layout_low_confidence` (`details.layout_score`, `threshold`): the
   layout model may have left text out, though a dense page of many small blocks
   can score low and be complete. A `table` or `content` block of 0.25
@@ -209,12 +315,33 @@ descriptions live in [`.env.example`](../.env.example) and
   `cut_repetition` / `repeated_rows`, `megapixels`, `chars`, `reread`). Areas
   and the density are measured at 200 dpi and scaled by the page's dpi. With
   `OCR_TABLE_REREAD` on, `/parse` and `/parse/chunks` ask `PipelineBackend` for a
-  second reading (startup calibration never does): it keeps such a page back, with the
-  pages after it in the same block, until the block's stream ends; it then
-  reads each suspect block once more at two megapixels (a crop within the
+  second reading. Startup calibration also enables this option for PDFs
+  when the API does. The pipeline keeps such a page back, with the
+  pages after it in the same block, until the block's stream ends. It then
+  reads each suspect block again at two megapixels (a crop within the
   reader's own limit is enlarged to it) and keeps the second reading only when
-  the same rules are silent on it and it says more than the first. `reread`
-  says what became of the block:
+  the same rules are silent on it and it says more than the first, with the
+  exception for repeated rows described below.
+
+  The separate `footnote_overlap` check also covers small plain tables.
+  When the next block is a `vision_footnote` crossing the bottom edge,
+  a last row with the same number groups and closely matching words can
+  trigger a crop reading at the original pixel limit. The second reading
+  must omit the final row and reproduce all preceding rows exactly. The footnote
+  is preserved as a separate block. If the check fails or the time runs
+  out, both original blocks remain available for review.
+
+  A recovered table with `cut_repetition` may still lack its input fields.
+  If a plain grid has no checkboxes and repeats at least two distinct line
+  numbers at both edges, the pipeline checks the same crop once in isolation
+  at the original 1,003,520-pixel limit. It accepts that reading only if
+  it passes the usual checks and adds a blank trailing column and unchecked
+  boxes while preserving every existing cell in order. The comparison
+  decodes HTML entities, collapses whitespace and treats straight and curly
+  apostrophes alike. The model supplies all cells and controls. A failed
+  check or an expired budget leaves the accepted reread in place.
+
+  The `reread` field reports the outcome.
   - `kept`: the second reading replaced the first in blocks and Markdown, and
     the warning is `info`. It passed the checks, which makes it usually whole,
     not surely: of 26 kept readings of looping blocks measured, 4 still found
@@ -223,9 +350,10 @@ descriptions live in [`.env.example`](../.env.example) and
   - `skipped`: no second reading was applied. Second readings are made only
     while more than 60 s of the block's budget are left, that budget being the
     smaller of the request time left and `OCR_PAGE_TIMEOUT` times the pages of
-    the block; when 60 s are left every page still waiting is delivered with
-    its first reading and a second reading still running is dropped, so no
-    finished page is lost to it. With `OCR_PAGE_TIMEOUT` at 60 s or less a
+    the block. When 60 s are left the pipeline delivers each waiting page
+    with its saved reading and discards any work still running. A page
+    awaiting its first recovery retains its original reading.
+    With `OCR_PAGE_TIMEOUT` at 60 s or less a
     one-page parse is therefore never read twice. A second reading that fails
     is `skipped` too.
   - `off`: `OCR_TABLE_REREAD=false`.
@@ -240,7 +368,16 @@ descriptions live in [`.env.example`](../.env.example) and
 - **RAG chunking requires an explicit `options.max_tokens` budget.** In strict mode
   (`strictly: true`), an un-splittable protected table or code block exceeding
   `max_tokens` returns an actionable `422` budget conflict rather than silently
-  breaking protection rules.
+  breaking protection rules. With `strictly: false`, the protected unit gets
+  its own overflow chunk. With `preserve_tables: true`, an oversized table of
+  contents can split between row groups if each group fits. The chunker looks
+  for at least three explicit page references such as `Pag. 10`, with entries
+  followed by their page references or headings spanning columns. Each entry
+  stays with its page and the chunks carry `table_index_rows`. If a row group
+  is too large, the whole index follows the protected-table policy.
+  With `preserve_tables: false`, cell images keep their original `<img>` tags
+  when they fit. For an oversized cell, the chunker tries meaningful `alt`
+  text before splitting the value. The source span points to the original tag.
 - **Storage archival is non-blocking to OCR responses when disabled, and
   explicitly reported via `X-OCR-Storage-*` headers and `storage` metadata when
   enabled.**
@@ -267,6 +404,64 @@ descriptions live in [`.env.example`](../.env.example) and
   only costs listings one manifest read until the next `stack.* up` prunes it. A
   partial deletion keeps the entry, so the archive stays listed for a retry.
 
+### Private inference in a GPU group
+
+The [launchers](../scripts/README.md) accept an experimental group of
+NVIDIA devices. The API runs as a coordinator without a local predictor or
+autotune profile. The public queue, request deadline, progress registry,
+rasterization, element preprocessing, chunking and archive writer remain
+global. Each worker uses a single Paddle predictor and a dedicated HTTP
+connection to its own model service. Each GPU has an independent memory
+budget. The coordinator reads the tokenizer from the first model cache.
+
+[The pool](gpu_pool.py) assigns each whole document to one healthy worker.
+It uses FIFO admission and observed page rates. Each worker has separate
+element slots and a shared vLLM limit. The scheduler prefers engines with
+room under that limit before comparing costs. It accounts for active
+elements and the document's configured lanes. The coordinator reserves buffer
+capacity before preparing documents. Workers check byte and pixel bounds
+before allocating rasters.
+An uncertain request is cancelled once and the worker is excluded until a
+fresh probe confirms idle state. There is no automatic replay on another GPU.
+
+[The client](gpu_client.py) authenticates to [the worker](gpu_worker.py)
+on port 8022 with a dedicated bearer credential mounted at
+`/run/secrets/ocr_gpu_internal`. These five routes stay off the public API.
+
+| Method and private route | Contract |
+|---|---|
+| GET `/internal/v1/ready` | Protocol version, model, revision, GPU identity, readiness, idle state, element slots, shared slots and document lanes |
+| GET `/internal/v1/engine-metrics` | Bounded, allowlisted vLLM counters for this GPU without upstream labels |
+| POST `/internal/v1/blocks` | Streaming BGR block followed by ordered page records and optional PNGs |
+| POST `/internal/v1/element` | JSON with prepared PNG, task and remaining milliseconds. Returns text and finish reason |
+| DELETE `/internal/v1/attempts/{id}` | Cancel a known attempt and report whether it is draining |
+
+Both POSTs use a fresh UUIDv4 in `X-SDM-Attempt`. The [binary codec](gpu_wire.py)
+uses network byte order. The `SDM1` header (`!4sHHII`) carries page count, flags,
+DPI and remaining milliseconds. Each `!IIII` page header gives ordinal, width,
+height and byte count. Exactly three BGR bytes per pixel follow. The response
+uses `!BII` for type, index and length. Types 1–4 carry JSON metadata, PNG, end
+and terminal error respectively. Type 5 also ends a complete response, with
+zero index and length. It means a native reread is still draining. Deliver
+the completed pages and keep the reservation until a fresh idle probe. The
+next block waits on the same GPU within the original request deadline.
+Limits are 16 MiB per metadata record, 64 MiB
+per PNG, 4 KiB per error and 320 MiB of accumulated response data per document.
+An exceptionally image-heavy document may reach this internal limit before
+its final block. Only complete pages survive
+an interrupted transfer. Neither direction accepts compression.
+
+All workers must be ready together before first use. Later, losing the last
+ready worker switches health to `degraded` and rejects new inference with 503.
+Authenticated diagnostics expose `gpu_workers_total`, `gpu_workers_ready`
+and `gpu_workers_busy` in `/stats`, with `ocr_` prefixes in `/metrics`.
+With API authentication enabled, `GET /stats?gpu_engines=true` also collects
+per-slot counters. The coordinator contacts the private workers concurrently
+and verifies the identity of each response. This snapshot includes a digest
+of the ordered device selection. A missing slot returns an empty object.
+Routine console polls and health checks never trigger a model metrics scrape.
+This experimental mode still needs performance qualification on physical pairs.
+
 ## Capabilities and limits
 
 **You can:** parse PDFs, images, and 9 Office/OpenDocument formats; extract
@@ -274,11 +469,11 @@ layout-ordered blocks, HTML/Markdown tables, LaTeX formulas, charts, seals, and
 2D text spotting coordinates; chunk documents for RAG with mathematical token
 bounds and provenance; and archive outputs to S3.
 
-**You cannot:** run `ocr-api` in OCR mode without an NVIDIA GPU (layout analysis uses
+**You cannot:** run OCR inference without an NVIDIA GPU (layout analysis uses
 `paddlepaddle-gpu` 3.2.1 built for CUDA 12.6, which cannot import without
 `libcuda`; verified on compute capability 8.9 — CUDA 12.6 has no Blackwell
 `sm_120` target, so RTX 50-series cards need a newer Paddle build), run layout
-on a different GPU from vLLM (both reserve the one `OCR_GPU_DEVICE` card), share a
+on a different GPU from its paired vLLM engine, share a
 card under 8 GB with vLLM at the default `OCR_LAYOUT_GPU_MEMORY_MB`, restart
 `vllm-paddleocr` alone on an 8 GB card while `ocr-api` holds layout VRAM, run
 `/parse` or `/ocr` without a reachable `vllm-paddleocr`
@@ -287,8 +482,9 @@ answer `503 ocr_disabled_archive_only`; that mode starts without any GPU because
 Paddle loads only on the first inference, which it never admits), process multi-frame TIFF/GIF animations on `/ocr`, exceed configured
 pixel/byte/page budgets without receiving `413`/`422`, mutate S3 archives
 without the browser role enabled and exact `confirm` strings, or rely on
-`table_suspect` to find every incomplete table: it finds reading loops, not a
-large table read to its end with rows missing. Its sizes assume a known
+`table_suspect` to find every incomplete table. It detects reading loops and
+possible footnote duplication but can miss rows omitted from large tables.
+Its sizes assume a known
 resolution: an image input has none and is judged at its native pixels, so a
 scan far from 200 dpi is measured on a different scale. After `repeated_rows`
 any second reading the rules are silent on is accepted, even a shorter one,
@@ -351,8 +547,11 @@ always include `tests/test_mcp_coverage.py` and `tests/test_mcp_schema.py`.
   `SMART_DOCUMENT_MANAGER_VERSION` default in the `Dockerfile` must equal it:
   enforced by `tests/test_release_version.py`. Changing it changes the autotune
   `source_digest`, so the next start after the upgrade recalibrates once.
-- Model revision default `DEFAULT_MODEL_REVISION` (`c5630abae1d940eafe0697512a0325494b02ab42`)
-  in `ocrserver/autotune/tiers.py` matches `compose.yml` and `.env.example`.
+- The served model is pinned once, as `DEFAULT_MODEL_REPO` (`PaddlePaddle/PaddleOCR-VL-1.8`)
+  and `DEFAULT_MODEL_REVISION` (`104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5`) in
+  `ocrserver/autotune/tiers.py`; `compose.yml` passes `OCR_VLLM_MODEL_REVISION`
+  empty to both services, which resolve it to that default
+  (`tests/test_autotune_env_contract.py`).
 - `ocrserver/chunking/rag.schema.json` and `tests/fixtures/ocr-rag-chunks.schema.json`
   stay synchronized with `ocr_mcp/rag.schema.json`: enforced by
   `tests/test_chunk_contract.py` and `tests/test_chunk_mcp.py`.

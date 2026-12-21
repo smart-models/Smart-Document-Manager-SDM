@@ -34,6 +34,37 @@ QUALITY_NOTE = (
 )
 
 
+def partial_reasons(payload: dict) -> set[str]:
+    """Include older manifests where partial_ocr missed generation warnings."""
+    warnings = payload.get("warnings")
+    reasons = {
+        w["code"]
+        for w in (warnings if isinstance(warnings, list) else [])
+        if isinstance(w, dict)
+        and w.get("code")
+        in (
+            "page_failed",
+            "pages_unprocessed",
+            "pages_truncated",
+            "generation_truncated",
+            "generation_unverified",
+            "spotting_invalid_coordinates",
+            "spotting_incomplete_coordinates",
+            "json_rag_incomplete_ocr",
+        )
+    }
+    pages = payload.get("pages")
+    if isinstance(pages, list) and any(
+        isinstance(p, dict) and p.get("error") for p in pages
+    ):
+        reasons.add("page_failed")
+    if payload.get("unprocessed_pages") or payload.get("failed_pages"):
+        reasons.add("pages_unprocessed")
+    if not reasons and payload.get("partial_ocr"):
+        reasons.add("partial_ocr")
+    return reasons
+
+
 def flagged_pages(warnings: object) -> dict[str, list[int]]:
     """Pages (1-based) that a parse's quality warnings name.
 

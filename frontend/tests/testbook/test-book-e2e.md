@@ -182,7 +182,7 @@ Layer key: M = UI-mock · L = UI-live · B = Backend · S = Static.
 | SDM-PAR-001 | M | `console.spec.mjs` | Upload validation: file required, type/size guards, `dpi` omitted for images |
 | SDM-PAR-002 | M | `console.spec.mjs` | Server config hydration: `maxPages`, `maxFileBytes`, nondefault limits populate controls and help |
 | SDM-PAR-003 | M | `console.spec.mjs` | Office upload acceptance for `/parse` (docx/pptx/xlsx/doc/ppt/xls/odt/odp/ods) |
-| SDM-PAR-004 | M | `console.spec.mjs` | Result viewer: block overlay, page tabs, hidden-tab completion refit, figure resolution |
+| SDM-PAR-004 | M | `console.spec.mjs` | Result viewer: block overlay (1.8 polygons, `bbox` fallback for 1.6 archives), page tabs, hidden-tab completion refit, figure resolution |
 | SDM-PAR-005 | M | `console.spec.mjs` | OTSL rebuild: complete tables rendered, unparseable markers stay literal in raw |
 | SDM-PAR-006 | M | `console.spec.mjs` | Markdown table output renders as cells; OTSL cells escaped, no markup execution |
 | SDM-PAR-007 | M | `console.spec.mjs` | Truncation and incomplete-coordinate warnings shown without retrying |

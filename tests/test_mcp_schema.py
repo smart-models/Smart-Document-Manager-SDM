@@ -32,6 +32,7 @@ class FakePipeline:
         timeout,
         *,
         close_images=False,
+        encode_images=True,
         on_page=None,
         dpi=None,
         reread=False,
@@ -66,7 +67,7 @@ class FakeRecognizer:
 
     async def recognize(self, image, task, timeout):
         self.tasks.append(task)
-        text = "fixture [[1,2,3,4]]" if task == "spotting" else "fixture"
+        text = "fixture [[0,0,2,2]]" if task == "spotting" else "fixture"
         return CompletionResult(text, "stop")
 
 
@@ -162,7 +163,10 @@ async def test_real_api_via_mcp_with_fake_inference(monkeypatch):
                 assert not result.is_error
                 assert result.structured_content["task"] == task
                 if task == "spotting":
-                    assert result.structured_content["boxes"] == [[1, 2, 3, 4]]
+                    assert result.structured_content["boxes"] == [[0, 0, 2, 2]]
+                    assert result.structured_content["spotting_input_size"] == [2, 2]
+                else:
+                    assert "spotting_input_size" not in result.structured_content
             assert recognizer.tasks == list(ELEMENT_TASKS)
             metrics = await client.read_resource("ocr://metrics")
             assert "ocr_" in metrics.contents[0].text
@@ -187,7 +191,9 @@ async def test_ocr_tools_disclose_persistence_with_truthful_annotations():
 
 async def test_public_bootstrap_protected_data_and_headless_mode():
     for exposed in (True, False):
-        settings = ApiSettings(api_tokens="never-in-bootstrap:test", expose_frontend=exposed)
+        settings = ApiSettings(
+            api_tokens="never-in-bootstrap:test", expose_frontend=exposed
+        )
         app = create_app(settings, FakePipeline(), FakeRecognizer())
         schema = app.openapi()
         assert (

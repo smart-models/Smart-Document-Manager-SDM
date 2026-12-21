@@ -132,9 +132,11 @@ async def test_formats_preserve_complete_payload(tool, params, expected):
             else:
                 assert text.startswith("# ")
                 if tool == "ocr_parse_document":
+                    assert "Partial OCR" in text
                     assert "Invoice" in text and "Page failed" in text
                     assert "page_failed" in text
                 if tool == "ocr_recognize_image":
+                    assert "Partial OCR" not in text
                     assert "Invoice 123" in text
 
 
@@ -176,6 +178,7 @@ async def test_truncated_ocr_preserves_partial_text_and_warning_without_retry(
             assert json.loads(rendered) == payload
         else:
             assert text in rendered
+            assert "Partial OCR" in rendered
             assert "generation_truncated" in rendered
         assert [request.url.path for request in calls] == ["/health", "/ocr"]
 
@@ -198,6 +201,49 @@ async def test_all_recognition_tasks_reach_the_api(task):
         assert result.structured_content["task"] == task
         assert json.loads(calls[-1].content) == {"image_base64": PNG, "task": task}
         assert [request.url.path for request in calls] == ["/health", "/ocr"]
+
+
+def test_spotting_padding_requires_a_spotting_canvas():
+    from ocr_mcp.responses import OcrPayload
+
+    for fields in (
+        {"task": "spotting"},
+        {"task": "ocr", "spotting_input_size": [2, 2]},
+    ):
+        with pytest.raises(ValueError):
+            OcrPayload.model_validate({**OCR, **fields, "spotting_padding": [1, 1]})
+
+
+@pytest.mark.parametrize("size", [[1708, 924], [1708], [0, 924], [1708, 924, 1]])
+async def test_spotting_dimensions_and_neutral_empty_result(size):
+    payload = {
+        **OCR,
+        "task": "spotting",
+        "boxes": [],
+        "result": "",
+        "spotting_input_size": size,
+        "spotting_padding": [594, 325],
+    }
+
+    def respond(request):
+        if request.url.path == "/ocr":
+            return httpx.Response(200, json=payload)
+        return successful(request)
+
+    async with harness(respond) as (client, calls):
+        result = await client.call_tool(
+            "ocr_recognize_image",
+            {"params": {"image_base64": PNG, "task": "spotting"}},
+        )
+        assert [request.url.path for request in calls] == ["/health", "/ocr"]
+        if size != [1708, 924]:
+            assert result.is_error
+        else:
+            assert not result.is_error
+            assert result.structured_content == payload
+            assert "No regions detected" in result.content[0].text
+            assert "1708" in result.content[0].text
+            assert "594" in result.content[0].text
 
 
 async def test_all_parse_options_and_pdf_source_are_forwarded():
@@ -631,6 +677,61 @@ def parse_upstream(payload):
     return upstream
 
 
+@pytest.mark.parametrize(
+    "code,partial",
+    [("generation_unverified", True), ("layout_low_confidence", False)],
+)
+async def test_parse_reports_partial_without_losing_text_or_retrying(code, partial):
+    payload = {
+        **PARSE,
+        "pages": PARSE["pages"][:1],
+        "warnings": [{"code": code, "severity": "warning", "message": "Review"}],
+        "json_rag": None,
+    }
+    async with harness(parse_upstream(payload)) as (client, calls):
+        result = await client.call_tool(
+            "ocr_parse_document", {"params": {"image_base64": PNG, "json_rag": True}}
+        )
+    assert [call.url.path for call in calls] == ["/health", "/parse"]
+    assert not result.is_error and result.structured_content == payload
+    text = result.content[0].text
+    assert ("Partial OCR" in text) is partial
+    assert code in text and "Invoice" in text
+
+
+async def test_partial_legacy_manifest_warns_and_prevents_indexing():
+    prefix = "invoice.pdf__20261018T120000000000Z__job123AB/"
+    manifest = {
+        "complete": True,
+        "partial_ocr": False,
+        "warnings": [{"code": "generation_unverified"}],
+    }
+
+    def upstream(request):
+        assert request.url.path == "/storage/archive"
+        return httpx.Response(
+            200, json={"prefix": prefix, "manifest": manifest, "files": []}
+        )
+
+    async with harness(upstream) as (client, calls):
+        archive = await client.call_tool(
+            "ocr_get_storage_archive", {"params": {"prefix": prefix}}
+        )
+        refused = await client.call_tool(
+            "ocr_create_rag_chunks",
+            {
+                "params": {
+                    "source_key": prefix + "parsed.json",
+                    "accept_truncated": True,
+                    "options": {"max_tokens": 512},
+                }
+            },
+        )
+    assert "Partial OCR" in archive.content[0].text
+    assert refused.is_error and "incomplete_ocr" in refused.content[0].text
+    assert [call.url.path for call in calls] == ["/storage/archive"] * 2
+
+
 async def test_parse_text_names_the_json_rag_pages_to_check_before_ingest():
     metadata = {"low_layout_confidence_pages": [2], "suspect_table_pages": [3]}
     flagged = {
@@ -667,3 +768,46 @@ async def test_parse_text_is_silent_about_json_rag_pages_when_none_is_flagged():
 
     assert "json_rag pages" not in result.content[0].text
     assert "carry no mark" not in result.content[0].text
+
+
+async def test_ocr_parse_document_returns_geometry_in_structured_content():
+    page = {
+        **PARSE["pages"][0],
+        "geometry": {
+            "rectify_requested": True,
+            "warp_params": [3.5, 0.97, None, 0.0, 0.0],
+        },
+    }
+    payload = {**PARSE, "pages": [page]}
+
+    def handler(request):
+        if request.url.path == "/parse":
+            return httpx.Response(200, json=payload)
+        return successful(request)
+
+    async with harness(handler) as (client, _calls):
+        result = await client.call_tool(
+            "ocr_parse_document",
+            {"params": {"image_base64": PNG, "response_format": "json"}},
+        )
+    assert not result.is_error
+    assert result.structured_content["pages"][0]["geometry"] == page["geometry"]
+
+
+async def test_ocr_parse_document_rejects_malformed_geometry():
+    page = {
+        **PARSE["pages"][0],
+        "geometry": {"rectify_requested": True, "warp_params": [1.0, 2.0]},
+    }
+
+    def handler(request):
+        if request.url.path == "/parse":
+            return httpx.Response(200, json={**PARSE, "pages": [page]})
+        return successful(request)
+
+    async with harness(handler) as (client, _calls):
+        result = await client.call_tool(
+            "ocr_parse_document",
+            {"params": {"image_base64": PNG, "response_format": "json"}},
+        )
+    assert result.is_error

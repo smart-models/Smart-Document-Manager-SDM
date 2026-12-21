@@ -131,8 +131,18 @@ export function ocrResultMode(task, result = "") {
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const finiteNumber = (value) => typeof value === "number" && Number.isFinite(value);
 
+export function backendInfo(data) {
+  return {
+    name: data.inference_backend === "llama.cpp" ? "llama.cpp" : "vllm",
+    status: data.backend_status ?? data.vllm,
+  };
+}
+
 export function validateHealthResponse(data) {
-  return isObject(data) && ["status", "vllm", "model"].every(key => typeof data[key] === "string")
+  return isObject(data)
+    && (data.backend_status == null || ["reachable", "unreachable", "disabled"].includes(data.backend_status))
+    && (data.inference_backend == null || ["llama.cpp", "vllm", "none"].includes(data.inference_backend))
+    && ["status", "vllm", "model"].every(key => typeof data[key] === "string")
     ? null : "Unexpected health response: invalid status or model metadata.";
 }
 
@@ -159,7 +169,19 @@ export function validateMetricsResponse(text) {
 }
 const optional = (value, check) => value == null || check(value);
 const arrayOf = (value, check) => Array.isArray(value) && value.every(check);
+const pixelPair = (value) => arrayOf(value, n => Number.isSafeInteger(n) && n > 0) && value.length === 2;
 const isString = (value) => typeof value === "string";
+
+const partialCodes = new Set([
+  "page_failed", "pages_unprocessed", "pages_truncated", "generation_truncated", "generation_unverified",
+  "spotting_invalid_coordinates", "spotting_incomplete_coordinates", "json_rag_incomplete_ocr",
+]);
+
+export function partialOcr(data) {
+  return Boolean(data?.partial_ocr || data?.failed_pages?.length || data?.unprocessed_pages?.length
+    || (Array.isArray(data?.pages) && data.pages.some(page => page?.error))
+    || (Array.isArray(data?.warnings) && data.warnings.some(warning => partialCodes.has(warning?.code ?? warning))));
+}
 
 function validateCommonResponse(data, endpoint) {
   if (!isObject(data)) return `Unexpected ${endpoint} response: expected an object.`;
@@ -203,6 +225,8 @@ export function validateOcrResponse(data) {
   const error = validateCommonResponse(data, "OCR");
   if (error) return error;
   if (!isString(data.result) || !isString(data.task)
+    || !optional(data.spotting_input_size, pixelPair)
+    || !optional(data.spotting_padding, pad => data.task === "spotting" && data.spotting_input_size && pixelPair(pad))
     || !optional(data.boxes, value => arrayOf(value, box => arrayOf(box, finiteNumber)))) {
     return "Unexpected OCR response: invalid result or box coordinates.";
   }
@@ -263,12 +287,12 @@ export function otslToHtml(result) {
 
 // ── Spotting ────────────────────────────────────────────────────────────────
 
-// Mirrors ocrserver.element_ocr.parse_spotting_output for LOC output: each
-// group of 8 <|LOC_n|> tokens is one quadrilateral, labelled by the text that
-// precedes its run. Boxes are axis-aligned envelopes in normalized 0–1000 units.
-export function spottingRegions(result) {
+// Read labels in text order, then mirror the API's legacy-first box order.
+// Each run of eight LOC tokens is a normalized quadrilateral.
+export function spottingRegions(result, inputSize) {
+  const legacy = [];
   const regions = [];
-  const loc = /<\|LOC_(\d+)\|>/g;
+  const token = /<\|LOC_(\d+)\|>|\[\[(\d+(?:\.\d+)?(?:,\s*\d+(?:\.\d+)?){3})\]\]/g;
   let coords = [];
   let text = "";
   let last = 0;
@@ -277,19 +301,76 @@ export function spottingRegions(result) {
       if (!coords.slice(i, i + 8).every((v) => Number.isFinite(v) && v >= 0 && v <= 1000)) continue;
       const xs = [0, 2, 4, 6].map((k) => coords[i + k]);
       const ys = [1, 3, 5, 7].map((k) => coords[i + k]);
-      regions.push({ text, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] });
+      // The server drops crossed and degenerate quadrilaterals before pairing labels.
+      const turns = xs.map((x, j) => {
+        const k = (j + 1) % 4, l = (j + 2) % 4;
+        return (xs[k] - x) * (ys[l] - ys[j]) - (ys[k] - ys[j]) * (xs[l] - x);
+      });
+      if (!turns.every(v => v > 0) && !turns.every(v => v < 0)) continue;
+      regions.push({ text: i === 0 ? text : "", box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] });
     }
     coords = [];
   };
   const source = String(result);
-  for (const match of source.matchAll(loc)) {
+  for (const match of source.matchAll(token)) {
     const gap = source.slice(last, match.index).trim();
+    last = match.index + match[0].length;
+    if (match[2]) {
+      flush();
+      const box = match[2].split(",").map(Number);
+      if (box.every(Number.isFinite) && box[0] < box[2] && box[1] < box[3]
+        && (!inputSize || (box[2] <= inputSize[0] && box[3] <= inputSize[1]))) {
+        legacy.push({ text: gap, box, legacy: true });
+      }
+      text = "";
+      continue;
+    }
     if (gap) { flush(); text = gap; }
     coords.push(Number(match[1]));
-    last = match.index + match[0].length;
   }
   flush();
-  return regions;
+  return legacy.concat(regions);
+}
+
+// The API reports legacy rectangles in model PNG pixels, then LOC boxes in
+// 0–1000 units. Both include any margins added before resizing the image.
+export function spottingBlocks(data, size) {
+  if (data.task !== "spotting") return null;
+  const { boxes, spotting_input_size: input, spotting_padding: pad } = data;
+  if (!boxes?.length || (pad && !size)) return [];
+  const lengths = size && [size.width, size.height];
+  let regions = spottingRegions(data.result, input);
+  // The API can drop margin-only boxes while preserving their raw markers.
+  if (pad && boxes.length < regions.length) {
+    regions = regions.filter(({ box, legacy }) => pad.every((margin, axis) => {
+      const units = legacy ? input[axis] : 1000;
+      const edge = units * margin / (lengths[axis] + 2 * margin);
+      return box[axis + 2] > edge && box[axis] < units - edge;
+    }));
+  }
+  // The API keeps orphan coordinates in the raw text but omits their boxes.
+  if (boxes.length < regions.length) regions = regions.filter(region => region.text);
+  // Older payloads can have leading pixel boxes without matching text markers.
+  const unlabeled = boxes.length - regions.length;
+  const upscaled = !input && lengths?.every(n => n < 1500);
+  const blocks = [];
+  boxes.forEach((box, i) => {
+    const region = regions[i - unlabeled];
+    const legacy = !region || region.legacy;
+    const bbox = box.map((v, k) => {
+      if (!lengths) return v;
+      if (legacy && !input) return upscaled ? v / 2 : v;
+      const axis = k % 2;
+      const length = lengths[axis];
+      const units = legacy ? input[axis] : 1000;
+      if (!pad) return v * (length / units);
+      const px = v / units * (length + 2 * pad[axis]) - pad[axis];
+      return Math.max(0, Math.min(length, px));
+    });
+    if (pad && (bbox.length !== 4 || bbox[0] >= bbox[2] || bbox[1] >= bbox[3])) return;
+    blocks.push({ type: "text", content: region?.text || "", order: blocks.length + 1, bbox });
+  });
+  return blocks;
 }
 
 // ── Error unwrapping ────────────────────────────────────────────────────────
@@ -461,7 +542,7 @@ export function buildOcrHelp(config = {}) {
     Results: "The badge row summarizes the run: file, server processing time, task, image size in pixels, recognized characters (spotting location tokens excluded), the number of regions for spotting, and truncation, which turns red when generation stopped at the token limit. Each warning below keeps its code, and Context expands its details.",
     Viewer: "The uploaded image sits beside the result: Fit shows it whole, − and + step from the current scale, the percentage button resets to 100%, and an overflowing image can be dragged. rendered shows the formatted output, raw the exact text with a Copy button; spotting adds a regions tab and a box overlay whose boxes open their row.",
     Rendering: "Displays text, tables and charts as sanitized Markdown, formulas as formatted math, and seals as literal text. OTSL tables retain merged cells; HTML is literal except tables, and remote images are blocked. Spotting hides location tokens in rendered text and the Markdown download; the raw tab and JSON download preserve the exact result.",
-    "Spotting coordinates": "LOC quadrilaterals become axis-aligned boxes [x1,y1,x2,y2] in normalized 0–1000 units, which the viewer scales onto the image for the overlay and the regions tab, each labelled with its text. Legacy numeric rectangles are pixels of the image the model saw, upscaled 2× when both sides are under 1500 px, and are scaled back. The JSON download preserves the original units.",
+    "Spotting coordinates": "The viewer scales LOC boxes from 0–1000 units and legacy pixel rectangles from spotting_input_size onto the original image. It removes any spotting_padding and clips boxes to the image. For older results it assumes a 2× enlargement when both sides are under 1500 px. The JSON download preserves the original units.",
     Warnings: "generation_truncated means the result is incomplete even when the request succeeds with HTTP 200, and the truncated badge turns red. Partial text is preserved, and Context expands the warning target and details; incomplete spotting coordinates can be reported alongside truncation. The console does not retry recognition automatically.",
     "Saved archives": "Saves processing results in a server archive when output storage is enabled. This is separate from Download results, which saves files in your browser. Open Storage to browse saved runs and the original JSON RAG files from Parse; a successful OCR response does not guarantee a successful archive write.",
     Availability: "Pauses uploads and new runs until /health reports a healthy OCR backend. Existing results remain readable in the viewer. The banner and the Monitoring tab explain the current state; controls unlock after a successful health probe, and an API key must be registered if the server requires authentication.",
@@ -505,7 +586,7 @@ export const PARSE_HELP = buildParseHelp();
 export const OCR_HELP = buildOcrHelp();
 
 export const MONITORING_HELP = {
-  "01 Status": "Shows the API health and the reachability of its vLLM backend. UP means the component is available; DEGRADED health indicates an unreachable OCR backend, which pauses Parse and OCR submissions. In archive-only mode the API is UP while vLLM reads DISABLED: the Parse and OCR tabs are hidden, Storage and RAG keep working. UNKNOWN means /health could not be read; polling pauses in hidden tabs.",
+  "01 Status": "Shows API health and access to vLLM or llama.cpp. UP means the component is available; DEGRADED health indicates an unreachable OCR backend, which pauses Parse and OCR submissions. In archive-only mode the API is UP while vLLM reads DISABLED: the Parse and OCR tabs are hidden, Storage and RAG keep working. UNKNOWN means /health could not be read; polling pauses in hidden tabs.",
   "02 Model": "Shows the mode (ocr or archive_only), model ID, server version and pipeline version reported by /health. Use these values to check the identity reported after a deployment and include them when describing an OCR issue. If health information is unavailable, the panel explains the failure rather than presenting old values as current.",
   "03 Stats": "Shows parse requests holding a queue slot, active Parse and OCR admissions, total requests and rejected requests. The first two values describe current work, not a waiting backlog. Totals come from Prometheus and include rejected responses, so total and rejected requests overlap; Reset counters changes the displayed request totals.",
   "Reset counters": "Resets the displayed request and rejection totals to a baseline taken from the latest metrics snapshot. Endpoint request and error counts follow that baseline; latency and storage counters retain their lifetime values. This changes the view only; reloading the page restores raw totals, and process restarts clear the baseline.",

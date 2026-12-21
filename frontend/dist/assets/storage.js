@@ -1,4 +1,4 @@
-import { formatBytes } from "/assets/models.js?v=11";
+import { formatBytes, partialOcr } from "/assets/models.js?v=11";
 
 function node(tag, text = "", className = "") {
   const element = document.createElement(tag);
@@ -394,6 +394,11 @@ export function mountStorage(root, api) {
     const title = node("h2", `${row.kind.toUpperCase()} ARCHIVE`);
     title.tabIndex = -1;
     heading.append(title, node("p", row.prefix, "storage-prefix"));
+    if (partialOcr(row) || partialOcr(result.data.manifest)) {
+      const notice = node("p", "Partial OCR. Do not index as a complete document.", "alert");
+      notice.setAttribute("role", "status");
+      heading.append(notice);
+    }
     head.append(heading);
     const { wrapper: files, body } = tableView("Archive files", ["File name", "Type", "Size", "Action"]);
     // Not a live region: a screen reader would read up to 1 MB of preview text.

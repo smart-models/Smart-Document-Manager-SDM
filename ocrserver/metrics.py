@@ -29,6 +29,21 @@ PAGE_DURATION = Histogram(
     "Per-page processing duration.",
     buckets=OCR_DURATION_BUCKETS,
 )
+GPU_WORKERS = {
+    f"gpu_workers_{key}": Gauge(f"ocr_gpu_workers_{key}", description)
+    for key, description in (
+        ("total", "Number of configured GPU workers."),
+        ("ready", "Workers available for inference, including busy workers."),
+        ("busy", "Workers holding a document or an element request."),
+    )
+}
+
+GPU_PIPELINE_SECONDS = Histogram(
+    "ocr_pipeline_phase_seconds",
+    "Wall time by pipeline phase.",
+    ["phase"],
+    buckets=(0.001, 0.01, 0.05, 0.1, 0.5, 1, 5, 15, 30, 60, 120, 600),
+)
 LAYOUT_DURATION = Histogram(
     "ocr_layout_duration_seconds",
     "Layout detection (CPU) phase duration.",
@@ -45,6 +60,7 @@ ACTIVE_REQUESTS = Gauge(
     "ocr_active_requests",
     "Requests currently in-flight.",
 )
+BACKEND_UP = Gauge("ocr_backend_up", "1 when the selected inference backend is ready.")
 VLLM_UP = Gauge(
     "ocr_vllm_up",
     "1 if vLLM backend is reachable, 0 otherwise.",

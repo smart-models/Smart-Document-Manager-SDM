@@ -62,13 +62,19 @@ class MemoryS3:
         self.objects[prefix + "manifest.json"] = json.dumps(manifest).encode()
         return prefix
 
-    def current_archive(self, filename="report.pdf", code="Abcd123_", source=None):
+    def current_archive(
+        self,
+        filename="report.pdf",
+        code="Abcd123_",
+        source=None,
+        markdown="document.md",
+    ):
         prefix = f"{filename}__20260926T120000000000Z__{code}/"
-        document_key = prefix + "document.md"
+        document_key = prefix + markdown
         self.objects[document_key] = b"# current layout"
         artifacts = [
             {
-                "name": "document.md",
+                "name": markdown,
                 "key": document_key,
                 "size": len(self.objects[document_key]),
             }
@@ -266,6 +272,22 @@ async def test_listing_exposes_the_archived_source_and_the_zip_includes_it(brows
     assert bundle.status_code == 200, bundle.text
     with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:
         assert archive.read("input.pdf") == original
+
+
+async def test_the_markdown_of_an_unnamed_upload_is_not_its_source(browser):
+    # An upload without a name is archived as "input": its Markdown, input.md,
+    # must not be offered as the original file.
+    http, s3, _, _ = browser
+    kept = s3.current_archive("input", source=b"%PDF-1.7", markdown="input.md")
+    dropped = s3.current_archive("input", "Efgh456_", markdown="input.md")
+
+    response = await http.get("/storage/archives", params={"date": "2026-09-26"})
+
+    assert response.status_code == 200, response.text
+    assert {i["prefix"]: i["input_key"] for i in response.json()["items"]} == {
+        kept: kept + "input.pdf",
+        dropped: None,
+    }
 
 
 async def test_listing_filters_date_range_across_days_and_layouts(browser):

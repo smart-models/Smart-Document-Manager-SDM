@@ -18,6 +18,8 @@ services:
       dockerfile: Dockerfile.vllm
     image: ${OCR_VLLM_IMAGE:-ocr-vllm:0.32.0-security}
     container_name: vllm-paddleocr
+    labels:
+      sdm.runtime-id: ${SDM_RUNTIME_ID:-}
     init: true
     entrypoint: ["python3", "/app/launcher/stage1_entrypoint.py"]
     # Host loopback only — exposes vLLM's OpenAI API + Swagger UI at
@@ -36,6 +38,9 @@ services:
       HF_HOME: /root/.cache/huggingface
       PYTHONPATH: /app
       OCR_VLLM_PORT: "8080"
+      OCR_LAYOUT_GPU_MEMORY_MB: ${OCR_LAYOUT_GPU_MEMORY_MB:-3584}
+      OCR_TUNING_OBJECTIVE: ${OCR_TUNING_OBJECTIVE:-balanced}
+      SDM_RUNTIME_ID: ${SDM_RUNTIME_ID:-}
       OCR_VLLM_GPU_MEM_UTIL: ${OCR_VLLM_GPU_MEM_UTIL:-}
       OCR_VLLM_MAX_NUM_SEQS: ${OCR_VLLM_MAX_NUM_SEQS:-}
       OCR_VLLM_ENFORCE_EAGER: ${OCR_VLLM_ENFORCE_EAGER:-}
@@ -100,6 +105,7 @@ services:
       - ocr-runtime-profile:/app/runtime:ro
     environment:
       OCR_SERVER_PORT: "8020"
+      SDM_RUNTIME_ID: ${SDM_RUNTIME_ID:-}
       OCR_SERVER_API_TOKENS: ${OCR_SERVER_API_TOKENS:-}
       UPSTREAM_CLIENT_TOKEN: ${UPSTREAM_CLIENT_TOKEN:-}
       OCR_MAX_QUEUE_SIZE: ${OCR_MAX_QUEUE_SIZE:-16}
@@ -125,7 +131,7 @@ services:
       OCR_CORS_ORIGINS: ${OCR_CORS_ORIGINS:-}
       OCR_VLLM_URL: http://vllm-paddleocr:8080/v1
       OCR_VLLM_SERVED_MODEL: ${OCR_VLLM_SERVED_MODEL_NAME:-PaddleOCR-VL-0.9B}
-      OCR_VLLM_MODEL_REVISION: ${OCR_VLLM_MODEL_REVISION:-c5630abae1d940eafe0697512a0325494b02ab42}
+      OCR_VLLM_MODEL_REVISION: ${OCR_VLLM_MODEL_REVISION:-}
       OCR_HF_CACHE_DIR: ${OCR_HF_CACHE_DIR:-/app/model_cache/hf}
       # Optional RAG CPU work; independent guards, not OCR inference capacity.
       OCR_CHUNK_MAX_INPUT_BYTES: ${OCR_CHUNK_MAX_INPUT_BYTES:-33554432}
@@ -160,11 +166,12 @@ services:
       OCR_VL_LANES: ${OCR_VL_LANES:-}
       OCR_PAGE_PARALLELISM: ${OCR_PAGE_PARALLELISM:-}
       OCR_LAYOUT_THREADS: ${OCR_LAYOUT_THREADS:-}
-      # Paddle VRAM cap for PP-DocLayoutV3 on the GPU shared with vLLM.
+      # Paddle VRAM cap for PP-DocLayoutV4 on the GPU shared with vLLM.
       FLAGS_gpu_memory_limit_mb: ${OCR_LAYOUT_GPU_MEMORY_MB:-3584}
       OCR_VL_MAX_INFLIGHT: ${OCR_VL_MAX_INFLIGHT:-16}
       OCR_TABLE_REREAD: ${OCR_TABLE_REREAD:-}
-      OCR_VLLM_MAX_NUM_SEQS: ${OCR_VLLM_MAX_NUM_SEQS:-16}
+      OCR_LAYOUT_RECTIFY: ${OCR_LAYOUT_RECTIFY:-}
+      OCR_VLLM_MAX_NUM_SEQS: ${OCR_VLLM_MAX_NUM_SEQS:-}
       # Optional S3 output archive: run scripts/configure_storage.py to enable.
       OCR_STORAGE_ENABLED: ${OCR_STORAGE_ENABLED:-false}
       OCR_STORAGE_BROWSER_ENABLED: ${OCR_STORAGE_BROWSER_ENABLED:-false}
