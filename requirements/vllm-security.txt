@@ -10,3 +10,7 @@ pyasn1==0.6.5
 # GHSA-vvf4-9x63-8xvv / CVE-2026-128089: excessive memory and CPU use in
 # dnspython, reached through email-validator; fixed in 2.9.2.
 dnspython==2.9.2
+# CVE-2026-144333 and 29 related filelock advisories (GitHub issue #4): stalled,
+# overlapping or misdirected lock acquisition through planted lock files; fixed in
+# 4.3.0. Same version as the ocr-api image.
+filelock==4.4.1

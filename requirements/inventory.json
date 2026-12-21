@@ -15,10 +15,10 @@
   },
   "vllm": {
     "image": "ocr-vllm:0.32.0-security",
-    "image_id": "sha256:819b12cf00371a60df3cc4f8b332b8636e30fdf5242a48daa8745959eb4f98ca",
+    "image_id": "sha256:25e585cc1beb76882b71b9503868cd6f6f4e9bd73c81f2a4696f2e2cac350e30",
     "python": "3.12.3",
     "lock": "vllm-py312-linux.txt",
-    "sha256": "f5477eca645835a5db2dd8feca6c9815ebdf4260985fd3079d7e73e409d80e44",
+    "sha256": "e3117e2cabb6499b7971db6dc6e870b4c9ae23019e0091a4b90bafe0948ff068",
     "base_image": "vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34"
   },
   "cpu": {
