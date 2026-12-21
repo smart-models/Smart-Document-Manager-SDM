@@ -112,6 +112,9 @@ def test_entrypoint_skips_gpu_detection_probes_and_calibration(monkeypatch):
 
 
 async def test_health_is_healthy_with_vllm_disabled_and_names_the_mode():
+    # The gauge is process-wide: start from a fresh process's value, whatever
+    # the tests that ran before left in it.
+    ocr_server.VLLM_UP.set(0)
     app, *_ = archive_app()
     async with client(app) as http:
         await app.state.artifact_store.probe()
