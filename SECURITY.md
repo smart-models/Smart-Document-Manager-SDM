@@ -11,7 +11,7 @@ receives security fixes.
 
 | Version | Supported |
 |---|---|
-| 1.0.x | Yes |
+| 1.1.x | Yes |
 | Earlier | No |
 
 ## Reporting a vulnerability
