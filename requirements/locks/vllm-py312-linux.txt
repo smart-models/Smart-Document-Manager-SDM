@@ -54,7 +54,7 @@ fastapi-cli==0.0.32
 fastapi-cloud-cli==0.26.0
 fastar==0.12.0
 fastsafetensors==0.5.0
-filelock==4.2.1
+filelock==4.4.1
 flashinfer-cubin==0.7.0.post1
 flashinfer-jit-cache==0.7.0.post1+cu130
 flashinfer-jit-cache-sm100a==0.7.0.post1+cu130

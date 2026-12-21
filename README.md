@@ -4,10 +4,6 @@
 
 <h1 align="center">Smart Document Manager (SDM)</h1>
 
-**Development status.** This branch integrates PaddleOCR-VL 1.8 into SDM
-1.1.0. Release awaits upstream confirmation of the model weights’ licence
-and the maintainers’ assessment of model maturity.
-
 ## 💡 What is it?
 
 **Smart Document Manager (SDM)** aims to be the shortest path from a pile of

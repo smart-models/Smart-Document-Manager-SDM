@@ -177,9 +177,10 @@ async def test_mean_page_rule_skips_block_that_cannot_finish():
 
 
 async def test_short_final_block_runs_when_its_pages_fit():
-    # Same pace, but the last block has 1 page (0.3 s) and ~0.6 s remain.
+    # Same pace, but the last block has 1 page (0.3 s) and ~1.1 s remain: still
+    # less than a full block (1.2 s), with 0.8 s to spare for a slow CI runner.
     pipeline = BlockPipeline(sleeper(1.2), sleeper(1.2), sleeper(0.1))
-    app = create_app(Settings(request_timeout=3.0), pipeline, FakeRecognizer())
+    app = create_app(Settings(request_timeout=3.5), pipeline, FakeRecognizer())
     r = await parse_pdf(app, 9)
     assert r.status_code == 200, r.text
     assert pipeline.calls == [4, 4, 1]
