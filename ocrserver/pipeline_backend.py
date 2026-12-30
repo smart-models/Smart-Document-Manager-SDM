@@ -335,6 +335,16 @@ class PipelineBackend:
             return not pending
         return True
 
+    async def initialize(self, timeout: float) -> None:
+        """Load the calibration predictor before the first page deadline starts."""
+
+        def load() -> None:
+            with self._predict_lock:
+                self._ensure_pipeline()
+
+        async with asyncio.timeout(timeout):
+            await asyncio.shield(await self._start_worker(load))
+
     def _ensure_pipeline(self) -> Any:
         if self._pipeline is not None:
             return self._pipeline

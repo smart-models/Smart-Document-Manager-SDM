@@ -1,6 +1,7 @@
 """Search cost and promotion safety at the real runner boundary."""
 
 from collections import Counter
+import json
 
 import pytest
 
@@ -210,7 +211,8 @@ def test_gpu_runner_budget(cap, unique, calls):
 
     def measure(candidate, items):
         n = candidate["vl_lanes"]
-        seen.append(n)
+        if len(items) > 1:
+            seen.append(n)
         ppm = 13.0 if n == 4 else 10.0
         return dict(
             pages_per_min=ppm,
@@ -283,6 +285,146 @@ def _gpu_measure(n, count, text="stable"):
         "kv_cache_pct": 0.1,
         "metric_samples": 1,
     }
+
+
+@pytest.mark.parametrize("mode", ["quick", "full"])
+@pytest.mark.parametrize("objective", ["balanced", "throughput"])
+def test_variable_form_is_checked_separately_and_never_ranks_lanes(
+    tmp_path, mode, objective
+):
+    seen = Counter()
+
+    def measure(candidate, items):
+        lanes = candidate["vl_lanes"]
+        if len(items) != 1:
+            assert len(items) == 7 and all(i.name != "irs_form_943" for i in items)
+            return _gpu_measure(lanes, len(items))
+        assert items[0].name == "irs_form_943"
+        seen[lanes] += 1
+        # Both lanes produced the same two readings, in opposite order.
+        digit = (seen[lanes] + int(lanes == 2)) % 2
+        return _gpu_measure(0.01 if lanes > 2 else 1, 1, f"private {digit}")
+
+    path = tmp_path / "profile.json"
+    cfg = AutotuneConfig(mode=mode, objective=objective, profile_path=str(path))
+    fp = {"layout_device_type": "gpu"}
+    result = run(cfg, fp, {}, measure_fn=measure)
+    winner = 8 if objective == "balanced" else 16
+    assert result["decisions"]["vl_lanes"] == winner
+    assert seen == {2: 2, winner: 2}
+    profile = load_profile(path)
+    assert "private" not in str(profile)
+    assert profile["measurements"][0]["form_check"]["variable"]
+    best = next(m for m in profile["measurements"] if m["promoted"])
+    assert best["form_check"]["passed"]
+    assert best["p95_seconds"] == 60 / winner
+    assert run(cfg, fp, {}, measure_fn=measure)["action"] == "reused"
+    assert seen == {2: 2, winner: 2}
+    del best["form_check"]
+    path.write_text(json.dumps(profile), encoding="utf-8")
+    assert load_profile(path) is None
+
+
+@pytest.mark.parametrize("mode", ["quick", "full"])
+@pytest.mark.parametrize(
+    "failure", ["digits", "shape", "cer", "table", "memory", "error", "repeats"]
+)
+def test_form_check_does_not_promote_a_regression(mode, failure):
+    seen = Counter()
+
+    def measure(candidate, items):
+        lanes = candidate["vl_lanes"]
+        if len(items) > 1:
+            return _gpu_measure(lanes, len(items))
+        seen[lanes] += 1
+        result = _gpu_measure(10, 1, "line 1")
+        result["_table_signatures"] = ["same"]
+        if failure == "repeats" and lanes != 8 and seen[lanes] == 1:
+            result["outputs"] = ["line 2"]
+        if lanes == 8 and seen[lanes] == 2:
+            if failure == "digits":
+                result["outputs"] = ["line 3"]
+            if failure == "shape":
+                result["_table_signatures"] = ["lost column"]
+            if failure == "cer":
+                result["cers"] = [0.02]
+            if failure == "table":
+                result["unresolved_tables"] = 1
+            if failure == "memory":
+                result["kv_cache_pct"] = 0.96
+            if failure == "error":
+                raise TimeoutError("private")
+        return result
+
+    report = run(
+        AutotuneConfig(mode=mode), {"layout_device_type": "gpu"}, {}, measure_fn=measure
+    )
+    assert report["decisions"]["vl_lanes"] == 4
+    assert seen == {2: 2, 4: 2, 8: 2}
+    rejected = report["measurements"][-1]
+    assert not rejected["accepted"] and "irs_form_943" in str(
+        rejected["rejection_reasons"]
+    )
+    assert "private" not in str(report)
+
+
+@pytest.mark.parametrize(
+    "failure", ["timeout", "missing", "suspect", "memory", "cer", "isolation"]
+)
+def test_incomplete_form_cannot_replace_a_profile(tmp_path, failure):
+    from ocrserver.autotune.runner import MeasurementIsolationError
+
+    path = tmp_path / "profile.json"
+    path.write_bytes(b"old")
+
+    def measure(candidate, items):
+        trial = _gpu_measure(candidate["vl_lanes"], len(items))
+        if len(items) == 1:
+            if failure == "timeout":
+                raise TimeoutError("private")
+            if failure == "missing":
+                trial["outputs"] = [""]
+            if failure == "suspect":
+                trial["unresolved_tables"] = 1
+            if failure == "memory":
+                trial["kv_cache_pct"] = 0.95
+            if failure == "cer":
+                trial["cers"] = [0.61]
+            if failure == "isolation" and candidate["vl_lanes"] > 2:
+                raise MeasurementIsolationError("private")
+        return trial
+
+    result = run(
+        AutotuneConfig(profile_path=str(path)),
+        {"layout_device_type": "gpu"},
+        {},
+        measure_fn=measure,
+    )
+    assert result["action"] == "fallback"
+    assert "irs_form_943" in result["reason"]
+    assert "private" not in str(result)
+    assert path.read_bytes() == b"old"
+
+
+def test_form_reserve_prevents_unchecked_promotion(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr("ocrserver.autotune.runner.time.monotonic", lambda: now[0])
+
+    def measure(candidate, items):
+        n = candidate["vl_lanes"]
+        now[0] += (5 if n == 2 else 15) if len(items) == 1 else 1
+        return _gpu_measure(n, len(items))
+
+    result = run(
+        AutotuneConfig(max_seconds=27),
+        {"layout_device_type": "gpu"},
+        {},
+        measure_fn=measure,
+    )
+    assert result["action"] == "calibrated"
+    assert result["decisions"]["vl_lanes"] == 2
+    assert result["measurements"][0]["promoted"]
+    assert not any(m["promoted"] for m in result["measurements"][1:])
 
 
 @pytest.mark.parametrize("mode", ["quick", "full"])
@@ -431,7 +573,7 @@ def test_quick_throughput_uses_cold_tier_once(total, free, expected):
 def test_parallel_pdfs_influence_gpu_ranking_despite_slow_form(mode):
     def measure(candidate, items):
         n = candidate["vl_lanes"]
-        # A long serial form masks a 2x gain on both reports in aggregate ppm.
+        # A slow form is timed separately, outside the speed comparison.
         times = [
             90.0
             if i.name == "irs_form_943"
@@ -441,7 +583,7 @@ def test_parallel_pdfs_influence_gpu_ranking_despite_slow_form(mode):
             for i in items
         ]
         return {
-            **_gpu_measure(720 / sum(times), len(items)),
+            **_gpu_measure((180 if len(items) == 1 else 540) / sum(times), len(items)),
             "durations_seconds": times,
         }
 
@@ -454,17 +596,18 @@ def test_parallel_pdfs_influence_gpu_ranking_despite_slow_form(mode):
     assert report["decisions"]["vl_lanes"] == 8
     base = report["measurements"][0]
     best = next(m for m in report["measurements"] if m["promoted"])
-    assert best["pages_per_min"] < base["pages_per_min"] * 1.05
+    assert best["pages_per_min"] == pytest.approx(540 / 9)
+    assert best["form_check"]["durations_seconds"] == [90, 90]
     assert best["geomean_documents_per_min"] / base[
         "geomean_documents_per_min"
-    ] == pytest.approx(2**0.5)
+    ] == pytest.approx(2 ** (2 / 3))
     assert best["score"] / base["score"] == pytest.approx(2)
-    assert best["p95_seconds"] == 90
+    assert best["p95_seconds"] == 2
     assert best["image_p95_seconds"] == 1
 
 
 @pytest.mark.parametrize("mode", ["quick", "full"])
-def test_throughput_measures_parallel_reports_but_guards_all_pdfs(mode):
+def test_throughput_measures_parallel_reports_but_guards_timed_pdfs(mode):
     def measure(candidate, items):
         lanes = candidate["vl_lanes"]
         report = 10 if lanes == 2 else 9 if lanes == 4 else 8
@@ -476,7 +619,7 @@ def test_throughput_measures_parallel_reports_but_guards_all_pdfs(mode):
             for i in items
         ]
         return {
-            **_gpu_measure(720 / sum(times), len(items)),
+            **_gpu_measure(540 / sum(times), len(items)),
             "durations_seconds": times,
         }
 
@@ -517,7 +660,7 @@ def test_gpu_document_speedup_cannot_hide_regressions(failure):
     def measure(candidate, items):
         n = candidate["vl_lanes"]
         seen[n] += 1
-        times = [90 if item.name == "irs_form_943" else 4 for item in items]
+        times = [4] * len(items)
         result = _gpu_measure(1, len(items))
         if n > 2:
             for index, item in enumerate(items):
@@ -525,11 +668,11 @@ def test_gpu_document_speedup_cannot_hide_regressions(failure):
                     times[index] = 0.5 if failure == "unstable" and seen[n] == 2 else 2
                     if failure == "digits":
                         result["outputs"][index] += "9"
-                if item.name == "irs_form_943" and failure == "aggregate":
-                    times[index] = 110
+                if item.name == "multipage" and failure == "aggregate":
+                    times[index] = 24
                 if item.kind != "pdf" and failure == "images":
                     times[index] = 6
-        return {**result, "pages_per_min": 720 / sum(times), "durations_seconds": times}
+        return {**result, "pages_per_min": 540 / sum(times), "durations_seconds": times}
 
     report = run(
         AutotuneConfig(), {"layout_device_type": "gpu"}, {}, measure_fn=measure
@@ -581,14 +724,16 @@ def test_gpu_rechecks_only_isolated_baseline_timing_noise(
     monkeypatch.setattr("ocrserver.autotune.runner.time.monotonic", lambda: now[0])
 
     def measure(candidate, items):
+        if len(items) == 1:
+            return _gpu_measure(10, 1)
         n = candidate["vl_lanes"]
         seen[n] += 1
-        form = 30
+        delay = 30
         if n == 2:
-            form = [44, 22, 65 if case == "persistent" else 30][seen[n] - 1]
-        times = [form if i.name == "irs_form_943" else 4 for i in items]
+            delay = [44, 22, 65 if case == "persistent" else 30][seen[n] - 1]
+        times = [4 + delay, *([4] * (len(items) - 1))]
         now[0] += sum(times)
-        result = _gpu_measure(720 / sum(times), len(items))
+        result = _gpu_measure(540 / sum(times), len(items))
         if case == "bad_memory":
             result["kv_cache_pct"] = 0.96
         if case == "bad_digit" and seen[n] == 3:
@@ -608,8 +753,8 @@ def test_gpu_rechecks_only_isolated_baseline_timing_noise(
         baseline = result["measurements"][0]
         assert baseline["repetitions"] == 3
         assert baseline["measurement_seconds"] == 180
-        assert baseline["pages_per_min"] == pytest.approx(12)
-        assert len(baseline["durations_seconds"]) == 24
+        assert baseline["pages_per_min"] == pytest.approx(9)
+        assert len(baseline["durations_seconds"]) == 21
         assert run(config, fp, {})["action"] == "reused"
     else:
         assert not (tmp_path / "profile.json").exists()
@@ -630,7 +775,8 @@ def test_quick_gpu_throughput_balances_when_each_candidate_runs(cap, expected):
 
     def measure(candidate, items):
         n = candidate["vl_lanes"]
-        seen.append(n)
+        if len(items) > 1:
+            seen.append(n)
         # Linear drift is shared equally by the mirrored pairs.
         return _gpu_measure(n / (1 + len(seen) / 100), len(items))
 
@@ -671,20 +817,20 @@ def test_quick_gpu_rechecks_only_one_recoverable_contender(
     monkeypatch.setattr("ocrserver.autotune.runner.time.monotonic", lambda: now[0])
 
     def measure(candidate, items):
+        if len(items) == 1:
+            return _gpu_measure(10, 1)
         now[0] += 10
         n = candidate["vl_lanes"]
         seen[n] += 1
-        form = 40
+        delay = 40
         if n == 16 or (case == "two_contenders" and n == 8):
-            form = [40, 10 if case == "unrecoverable" else 22, 30][seen[n] - 1]
+            delay = [40, 10 if case == "unrecoverable" else 22, 30][seen[n] - 1]
             if seen[n] == 3 and case == "persistent":
-                form = 70
+                delay = 70
         report = {2: 5, 4: 4, 8: 3, 16: 2.9 if case == "below_margin" else 2}[n]
-        times = [
-            form if i.name == "irs_form_943" else report if i.gpu_only else 4
-            for i in items
-        ]
-        result = _gpu_measure(720 / sum(times), len(items))
+        times = [report if i.gpu_only else 4 for i in items]
+        times[0] += delay
+        result = _gpu_measure(540 / sum(times), len(items))
         if n == 16 and case == "initial_error":
             result["unresolved_tables"] = 1
         if seen[n] == 3:
@@ -710,8 +856,8 @@ def test_quick_gpu_rechecks_only_one_recoverable_contender(
     if case == "recover":
         assert records[-1]["repetitions"] == 3
         assert records[-1]["measurement_seconds"] == 30
-        assert records[-1]["pages_per_min"] == pytest.approx(2160 / (64 + 46 + 54))
-        assert len(records[-1]["durations_seconds"]) == 24
+        assert records[-1]["pages_per_min"] == pytest.approx(1620 / (64 + 46 + 54))
+        assert len(records[-1]["durations_seconds"]) == 21
     assert run(config, fp, {})["action"] == "reused"
 
 
@@ -745,7 +891,9 @@ def test_gpu_quick_budget_never_promotes_a_partial_document_run(
     path = tmp_path / "profile.json"
 
     def measure(candidate, items):
-        assert len(items) == 8
+        if len(items) == 1:
+            return _gpu_measure(10, 1)
+        assert len(items) == 7
         clock[0] += pass_seconds
         return _gpu_measure(candidate["vl_lanes"], len(items))
 
@@ -754,10 +902,13 @@ def test_gpu_quick_budget_never_promotes_a_partial_document_run(
     assert result["decisions"]["vl_lanes"] == winner
     profile = load_profile(path)
     promoted = next(m for m in profile["measurements"] if m["promoted"])
-    assert len(promoted["durations_seconds"]) == 16
-    assert len(promoted["output_sha256"]) == 8
+    assert len(promoted["durations_seconds"]) == 14
+    assert len(promoted["output_sha256"]) == 7
     assert "outputs" not in promoted
-    assert profile["measurements"][-1]["accepted"] == (winner == 16)
+    assert not any(
+        m["candidate"]["vl_lanes"] > winner and m["accepted"]
+        for m in profile["measurements"]
+    )
 
 
 @pytest.mark.parametrize("mode", ["quick", "full"])

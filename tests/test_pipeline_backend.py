@@ -324,6 +324,20 @@ async def test_worker_retains_slot_after_timeout_or_cancel(batch, cancel):
 
 
 @pytest.mark.asyncio
+async def test_timed_out_model_load_must_drain_before_another_measurement(monkeypatch):
+    backend = PipelineBackend(Settings(), "http://unused")
+    release = threading.Event()
+    monkeypatch.setattr(backend, "_ensure_pipeline", lambda: release.wait(5))
+    try:
+        with pytest.raises(TimeoutError):
+            await backend.initialize(0.05)
+        assert not await backend.aclose(0.01)
+    finally:
+        release.set()
+        assert await backend.aclose(2)
+
+
+@pytest.mark.asyncio
 async def test_short_batch_reports_failure_without_waiting_for_timeout():
     class Pipeline:
         def predict(self, *args, **kwargs):

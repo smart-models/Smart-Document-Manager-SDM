@@ -160,8 +160,8 @@ services:
       OCR_SOFFICE_PATH: ${OCR_SOFFICE_PATH:-}
       OCR_OFFICE_TIMEOUT_SECONDS: ${OCR_OFFICE_TIMEOUT_SECONDS:-120}
       OCR_VLLM_HARDWARE_FILE: /app/runtime/vllm-hardware.json
-      # full: complete-corpus screening, then repeated validation of contenders.
-      # quick: two complete passes for each VL-concurrency candidate.
+      # Full screens then confirms contenders. Quick times each candidate twice.
+      # GPU balanced and throughput check Form 943 separately before promotion.
       OCR_AUTOTUNE: ${OCR_AUTOTUNE:-quick}
       OCR_TUNING_OBJECTIVE: ${OCR_TUNING_OBJECTIVE:-balanced}
       OCR_AUTOTUNE_FORCE: ${OCR_AUTOTUNE_FORCE:-false}

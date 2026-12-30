@@ -212,6 +212,8 @@ def test_latency_promotion_requires_actual_margin(values, winner):
         {"cers": []},
         {"outputs": []},
         {"outputs": [None] * 5},
+        {"load_seconds": math.inf},
+        {"load_seconds": -1},
         {"pages_per_min": math.nan},
         {"pages_per_min": math.inf},
         {"durations_seconds": [math.nan] * 5},
@@ -330,6 +332,25 @@ def test_latency_can_be_derived_only_from_valid_complete_durations():
     result = run(AutotuneConfig(objective="latency"), {}, {}, measure_fn=measure)
     assert result["decisions"]["vl_lanes"] == 8
     assert result["measurements"][0]["p95_seconds"] == 10.0
+
+
+def test_only_first_model_load_and_warmup_are_outside_budget(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr("ocrserver.autotune.runner.time.monotonic", lambda: clock[0])
+
+    def measure(candidate, items):
+        cold = not clock[0]
+        clock[0] += 101 if cold else 3
+        return measurement(items) | {
+            "load_seconds": 95 if cold else 1,
+            "warmup_seconds": 5 if cold else 1,
+        }
+
+    result = run(AutotuneConfig(max_seconds=5), {}, {}, measure_fn=measure)
+    assert result["action"] == "calibrated"
+    assert result["measurements"][0]["measurement_seconds"] == 4
+    assert result["measurements"][0]["startup_seconds"] == 100
+    assert not result["measurements"][1]["accepted"]
 
 
 def test_expired_budget_retains_verified_baseline(monkeypatch):

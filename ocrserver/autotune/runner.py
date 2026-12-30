@@ -34,12 +34,14 @@ from ocrserver.autotune.gates import (
     stability_gate,
 )
 from ocrserver.autotune.profile import (
+    FORM_NAME,
     AutotuneConfig,
     lane_limit,
     load_profile,
     make_profile,
     profile_matches,
     save_profile,
+    separate_form,
 )
 
 logger = logging.getLogger(__name__)
@@ -171,8 +173,9 @@ def _validate_replica(result: object, item_count: int) -> dict:
     for value in [result.get("pages_per_min"), *result["durations_seconds"]]:
         if not finite_number(value) or value <= 0:
             raise ValueError("throughput and durations must be finite and positive")
-    if not finite_number(result.get("warmup_seconds", 0)):
-        raise ValueError("warmup_seconds must be finite and nonnegative")
+    for key in ("load_seconds", "warmup_seconds"):
+        if not finite_number(result.get(key, 0)):
+            raise ValueError(f"{key} must be finite and nonnegative")
     p95 = result.get("p95_seconds")
     result = dict(result)
     if not finite_number(p95) or p95 <= 0:
@@ -388,6 +391,88 @@ def _measurement_record(measurement: dict) -> dict:
     return record
 
 
+def _check_form(
+    measure_fn: Callable,
+    measurement: dict,
+    form: list,
+    deadline: float,
+    reference: list[dict] | None = None,
+) -> list[dict]:
+    """Compare two complete form readings without using their speed for ranking."""
+    try:
+        trial = _measure_candidate(
+            measure_fn, measurement["candidate"], form, 2, deadline=deadline
+        )
+    except MeasurementIsolationError:
+        raise
+    except Exception as exc:
+        measurement["rejection_reasons"] = [
+            f"{FORM_NAME}: check failed ({type(exc).__name__})"
+        ]
+        return []
+    readings = trial["_replicas"]
+    reasons = []
+    for gate in (
+        memory_gate(trial["kv_cache_pct"]),
+        quality_gate_absolute(trial["cers"]),
+    ):
+        if not gate.passed:
+            reasons.append(gate.reason)
+    if time.monotonic() >= deadline:
+        reasons.append("deadline exceeded")
+    if trial["unresolved_tables"]:
+        reasons.append("unresolved table suspects")
+    if any(not r["outputs"][0].strip() for r in readings):
+        reasons.append("empty reading")
+
+    def matches(actual: dict, expected: dict) -> bool:
+        return (
+            actual.get("_table_signatures") == expected.get("_table_signatures")
+            and output_equivalence_gate(actual["outputs"], expected["outputs"]).passed
+            and quality_gate_relative(actual["cers"], expected["cers"], 0.01).passed
+        )
+
+    def varies(pair: list[dict]) -> bool:
+        left, right = pair
+        return not matches(left, right) or not matches(right, left)
+
+    variable = varies(readings)
+    # Each baseline reading can explain only one result, in either order.
+    if reference is not None:
+        if not any(
+            matches(readings[0], left) and matches(readings[1], right)
+            for left, right in (reference, reference[::-1])
+        ):
+            reasons.append("text, digits, table structure or CER differ from baseline")
+        elif variable and not varies(reference):
+            reasons.append("new variation between readings")
+    if variable:
+        logger.warning(
+            "Variable OCR on %s at %s lanes",
+            form[0].name,
+            measurement["candidate"]["vl_lanes"],
+        )
+    measurement["form_check"] = {
+        "name": form[0].name,
+        "variable": variable,
+        "passed": not reasons,
+        "durations_seconds": trial["durations_seconds"],
+        "kv_cache_pct": trial["kv_cache_pct"],
+        "cers": [r["cers"][0] for r in readings],
+        "output_sha256": [
+            hashlib.sha256(r["outputs"][0].encode("utf-8")).hexdigest()
+            for r in readings
+        ],
+    }
+    if "reread_seconds" in trial:
+        measurement["form_check"]["reread_seconds"] = trial["reread_seconds"]
+    if reasons:
+        measurement["rejection_reasons"] = [
+            f"{form[0].name}: {reason}" for reason in reasons
+        ]
+    return readings
+
+
 def run(
     config: AutotuneConfig,
     fingerprint: dict,
@@ -462,29 +547,44 @@ def run(
     cal_dir = Path(__file__).resolve().parent.parent.parent / "calibration"
     gt_path = cal_dir / "ground_truth.json"
     calibration_items = load_ground_truth(gt_path)
-    if fingerprint.get("layout_device_type") != "gpu" or config.objective == "latency":
+    form = []
+    if not separate_form(fingerprint, config.objective):
         calibration_items = [item for item in calibration_items if not item.gpu_only]
+    else:
+        form = [item for item in calibration_items if item.name == FORM_NAME]
+        if len(form) != 1:
+            raise ValueError("Missing IRS form for GPU calibration")
+        calibration_items.remove(form[0])
 
     samples = 2
     start = time.monotonic()
-    deadline = start + config.max_seconds
-
     # 1. Baseline: the safe default must be measurable and not catastrophic.
     try:
+        first = _validate_replica(
+            measure_fn(dict(baseline_candidate), calibration_items),
+            len(calibration_items),
+        )
+        # Only the first load (which can download weights) and warm-up are free.
+        startup = min(
+            first.get("load_seconds", 0) + first.get("warmup_seconds", 0),
+            time.monotonic() - start,
+        )
+        start += startup
+        deadline = start + config.max_seconds
         baseline = _measure_candidate(
             measure_fn,
             dict(baseline_candidate),
             calibration_items,
             samples,
             deadline=deadline,
+            initial_results=[first],
         )
+        baseline["measurement_seconds"] = time.monotonic() - start
         best_score = _score_candidate(baseline, config.objective, calibration_items)
         reasons = _baseline_rejections(
             baseline, calibration_items, time.monotonic() - start, config.max_seconds
         )
-        # A long serial form can disrupt aggregate throughput even when both
-        # PDF rates are stable. Retry only this timing failure, never an OCR
-        # or memory failure. All three samples must pass the original gates.
+        # Retry isolated timing noise only. All three samples must pass.
         if (
             "_report_rates" in baseline
             and len(reasons) == 1
@@ -515,6 +615,23 @@ def run(
             "reason": "baseline measurement is incomplete or invalid",
             "decisions": dict(baseline_candidate),
         }
+    baseline["startup_seconds"] = startup
+    # Reserve one form comparison before scheduling additional speed trials.
+    final_deadline = deadline
+    form_isolation_failure = {
+        "action": "fallback",
+        "reason": f"native work remains after {FORM_NAME} check",
+        "decisions": dict(baseline_candidate),
+    }
+    reference = None
+    if form and not reasons:
+        before = time.monotonic()
+        try:
+            reference = _check_form(measure_fn, baseline, form, deadline)
+            reasons = baseline.get("rejection_reasons", [])
+        except MeasurementIsolationError:
+            return form_isolation_failure
+        deadline -= time.monotonic() - before
     if reasons:
         return {
             "action": "fallback",
@@ -524,9 +641,10 @@ def run(
         }
 
     best = baseline
+    leaders = []
     baseline["score"] = best_score
     baseline["accepted"] = True
-    baseline["promoted"] = True
+    baseline["promoted"] = False
     baseline["phase"] = "confirmed"
     measurements: list[dict] = [baseline]
 
@@ -549,7 +667,12 @@ def run(
             continue
         candidate = candidates[index]
         elapsed = time.monotonic() - start
-        if not deadline_gate(elapsed, config.max_seconds).passed:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or (
+            form
+            and config.mode == "quick"
+            and remaining <= baseline["measurement_seconds"] / baseline["repetitions"]
+        ):
             logger.warning("autotune deadline reached after %.1fs", elapsed)
             break
 
@@ -561,7 +684,7 @@ def run(
                 m.get("measurement_seconds", 0) / m.get("repetitions", 1)
                 for m in measurements
             )
-            if config.max_seconds - elapsed < 2 * pass_estimate:
+            if remaining < 2 * pass_estimate:
                 logger.info("Reserving remaining autotune budget for confirmation")
                 break
 
@@ -608,7 +731,7 @@ def run(
             baseline,
             calibration_items,
             time.monotonic() - start,
-            config.max_seconds,
+            deadline - start,
             confirmed=confirmed,
             incumbent=best,
         )
@@ -621,10 +744,9 @@ def run(
         if reasons:
             logger.info("candidate %s rejected: %s", candidate, "; ".join(reasons))
         elif confirmed and score > best_score + abs(best_score) * PROMOTION_MARGIN:
-            best["promoted"] = False
             best = m
             best_score = score
-            m["promoted"] = True
+            leaders.append(m)
 
     for partial in first_passes.values():
         partial.update(
@@ -635,9 +757,8 @@ def run(
         )
         measurements.append(partial)
 
-    # Full mode allocates second passes in score order. Screening always uses
-    # the entire corpus, but a single pass can never become a runtime profile.
-    # This is a two-stage race, not a statistical confidence guarantee.
+    # Full mode confirms in score order, so a failed form check can still
+    # leave time to confirm the next contender.
     if config.mode == "full" or "_report_rates" in baseline:
         contenders = (
             sorted(
@@ -686,16 +807,40 @@ def run(
                 baseline,
                 calibration_items,
                 time.monotonic() - start,
-                config.max_seconds,
+                deadline - start,
                 confirmed=True,
                 incumbent=best,
             )
             m["accepted"] = not reasons
             m["rejection_reasons"] = reasons
             if not reasons and score > best_score + abs(best_score) * PROMOTION_MARGIN:
-                best["promoted"] = False
+                if form and config.mode == "full":
+                    try:
+                        _check_form(measure_fn, m, form, final_deadline, reference)
+                    except MeasurementIsolationError:
+                        return form_isolation_failure
+                    if m["rejection_reasons"]:
+                        m["accepted"] = False
+                        continue
                 best, best_score = m, score
-                m["promoted"] = True
+                leaders.append(m)
+
+    if form and config.mode == "quick":
+        for finalist in reversed(leaders):
+            try:
+                _check_form(measure_fn, finalist, form, final_deadline, reference)
+            except MeasurementIsolationError:
+                return form_isolation_failure
+            if not finalist["rejection_reasons"]:
+                best = finalist
+                break
+            finalist["accepted"] = False
+            logger.warning(
+                "Rejected %s: %s", finalist["candidate"], finalist["rejection_reasons"]
+            )
+        else:
+            best = baseline
+    best["promoted"] = True
 
     decisions = {
         "vl_lanes": best["candidate"]["vl_lanes"],
