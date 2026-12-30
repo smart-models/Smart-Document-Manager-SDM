@@ -198,6 +198,12 @@ Torch 2.14.0+cu130 requires NCCL 2.30.7. Production 0.32 keeps 2.29.7.
 Keep the other security fixes and run `pip check` in the built image. Recapture inventories,
 review audit findings and complete GPU qualification before any promotion.
 
+The [vLLM 0.36.0 recipe](../Dockerfile.vllm-036) follows the same rules with its
+own [pinned inputs](../benchmarks/gpu/vllm-036.json). Torch 2.14.0+cu132 also
+requires NCCL 2.30.7. The recipe removes LMCache and the CUDA 12 NIXL
+metapackage, which SDM does not use. The image rejects the shipped WSL runner
+setting, so use it only for isolated trials.
+
 ## Invariants
 
 `tests/test_dependency_inventory.py` checks direct pins, upstream image and hashes.

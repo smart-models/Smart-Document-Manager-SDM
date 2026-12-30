@@ -26,3 +26,19 @@ def test_candidate_repairs_nccl_for_its_torch_without_changing_production():
     assert recipe.index("nvidia-nccl-cu13==2.30.7") < recipe.index("pip install")
     assert recipe.index("pip install") < recipe.index("pip check")
     assert "2.30.7" not in Path("Dockerfile.vllm").read_text(encoding="utf-8")
+
+
+def test_036_base_and_security():
+    manifest = json.loads(Path("benchmarks/gpu/vllm-036.json").read_text())
+    recipe = Path(manifest["recipe"]).read_text()
+    assert (
+        manifest["base"] == "vllm/vllm-openai:v0.36.0@sha256:"
+        "690e6f539ad5745f0637f6eb0aff180733778e80c3a15fbed66952b131456aa2"
+    )
+    assert recipe.splitlines()[1] == "FROM " + manifest["base"]
+    assert manifest["nccl_version"] == "2.30.7"
+    assert (
+        recipe.index("nvidia-nccl-cu13==2.30.7")
+        < recipe.index("pip install")
+        < recipe.index("pip check")
+    )

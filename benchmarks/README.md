@@ -136,9 +136,11 @@ infer attempted pages or successful recognition from coverage alone.
   and again on inspection. Its identity includes a digest of the reported
   tuning profile and its effective settings.
 - [Trial commands](../scripts/README.md#isolated-gpu-trials) use the
-  [overlay](gpu/compose.trial.yml). The [candidate image](gpu/vllm-033.json)
-  is experimental. Compare it to the pinned engine at the same concurrency,
-  API image, GPU and model revision before changing any defaults.
+  [overlay](gpu/compose.trial.yml). The candidate images for vLLM
+  [0.33.0](gpu/vllm-033.json) and [0.36.0](gpu/vllm-036.json) are experimental.
+  Compare each one to the pinned engine at the same concurrency, API image, GPU
+  and model revision before changing any defaults. The 0.36.0 image rejects the
+  shipped WSL runner setting, so keep it out of deployment.
 
 ## Capabilities and limits
 

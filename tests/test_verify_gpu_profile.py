@@ -82,3 +82,102 @@ def test_trial_port_and_identity_guard(monkeypatch, tmp_path):
     )
     with pytest.raises(ValueError):
         profile.trial_target(args)
+
+
+@pytest.mark.parametrize(
+    "count,location,error",
+    [
+        (20, None, "incomplete_document"),
+        (38, "page", "generation_truncated"),
+        (38, "body", "generation_truncated"),
+        (38, None, None),
+    ],
+)
+async def test_document_requires_all_pages(tmp_path, count, location, error):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        pages = [{"page": i + 1, "markdown": "private"} for i in range(count)]
+        body = {"pages": pages}
+        if location:
+            target = body if location == "body" else pages[-1]
+            target["warnings"] = [{"code": "generation_truncated"}]
+        return httpx.Response(200, json=body)
+
+    pdf = tmp_path / "secret.pdf"
+    pdf.write_bytes(b"pdf")
+    async with httpx.AsyncClient(
+        base_url="http://api", transport=httpx.MockTransport(handler)
+    ) as client:
+        row = await profile.measure(
+            client, profile.Item(pdf, "parse", 38), "document", 0
+        )
+    assert (row["expected"], row["valid"]) == (38, count)
+    assert row["error"] == error
+    assert len(seen) == 1 and b"\r\n\r\n38\r\n" in seen[0].content
+    assert "private" not in str(row) and "secret" not in str(row)
+
+
+def test_repeat_unique_prefix(tmp_path):
+    crops = []
+    for i in range(2):
+        path = tmp_path / str(i)
+        path.write_bytes(bytes([i]))
+        crops.append(profile.Item(path, "chart", 1))
+    assert profile.repeat_crop(crops, "6e34", 3) == [crops[0]] * 3
+    for items in (crops[1:], crops[:1] * 2):
+        with pytest.raises(ValueError):
+            profile.repeat_crop(items, "6e34", 3)
+
+
+async def test_repeat_overlaps_native_without_retaining_text(tmp_path, monkeypatch):
+    import argparse
+    import asyncio
+    import json
+
+    path = tmp_path / "secret.png"
+    path.write_bytes(bytes([0]))
+    args = argparse.Namespace(
+        scenario="repeat",
+        corpus=tmp_path,
+        crop_id="6e34",
+        repeat=6,
+        output_dir=tmp_path / "out",
+        clients=2,
+    )
+    docs = [profile.Item(path, "parse", 1)]
+    crops = [profile.Item(path, "chart", 1)]
+    monkeypatch.setattr(profile, "corpus", lambda *a: (docs, crops))
+    monkeypatch.setattr(profile, "trial_target", lambda a: ("http://api", "", "stable"))
+    finished = asyncio.Event()
+    reads = 0
+
+    async def handler(request):
+        nonlocal reads
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "healthy"})
+        if request.url.path == "/parse":
+            assert b"\r\n\r\n20\r\n" in request.content
+            await asyncio.wait_for(finished.wait(), 2)
+            return httpx.Response(
+                200, json={"pages": [{"page": 1, "markdown": "private"}]}
+            )
+        reads += 1
+        if reads == 6:
+            finished.set()
+        warnings = [{"code": "generation_truncated"}] if reads == 2 else []
+        return httpx.Response(200, json={"result": "private", "warnings": warnings})
+
+    client = httpx.AsyncClient(
+        base_url="http://api", transport=httpx.MockTransport(handler)
+    )
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+    assert await profile.run(args) == 1
+    summary = json.loads((args.output_dir / "summary.json").read_text())
+    assert summary["crop_reads"] == summary["overlapping_crops"] == 6
+    assert summary["crop_truncations"] == 1
+    for report in args.output_dir.iterdir():
+        assert (
+            "private" not in report.read_text() and "secret" not in report.read_text()
+        )

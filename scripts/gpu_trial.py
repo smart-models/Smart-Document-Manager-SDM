@@ -117,6 +117,8 @@ def verify_source(source, variant, allow=()):
             - tracked
             - {
                 "Dockerfile.vllm-033",
+                "Dockerfile.vllm-036",
+                "benchmarks/gpu/vllm-036.json",
                 "benchmarks/gpu/compose.trial.yml",
                 "benchmarks/gpu/vllm-033.json",
             }
@@ -175,6 +177,40 @@ def image_id(tag):
     return command(["docker", "image", "inspect", "--format", "{{.Id}}", tag])
 
 
+ENGINE_ONLY = {
+    "Dockerfile.vllm",
+    "Dockerfile.vllm-033",
+    "Dockerfile.vllm-036",
+    "requirements/vllm-security.txt",
+    "ocrserver/autotune/tiers.py",
+    "vllm/stage1_entrypoint.py",
+}
+
+
+def shared_api(campaign, variant, device, uuid, files):
+    """Verify the sealed API image and reject changes outside the engine."""
+    project = project_name(campaign, variant, device)
+    folder = campaign.resolve() / variant
+    if folder.resolve() != folder:
+        raise ValueError("Invalid reference directory")
+    seal = json.loads((folder / f"seal-{device}.json").read_text(encoding="utf-8"))
+    reference = seal["files"]
+    check_identity(
+        {"project": project, "uuid": uuid, "source": identity(reference)}, seal
+    )
+    if any(
+        reference.get(k) != files.get(k)
+        for k in (reference.keys() | files.keys()) - ENGINE_ONLY
+    ):
+        raise ValueError("Non-engine source mismatch")
+    api = seal["images"][API]
+    try:
+        check_identity({"id": api["id"]}, {"id": image_id(api["tag"])})
+    except RuntimeError as exc:
+        raise ValueError("Missing API image") from exc
+    return api
+
+
 def freeze(args, folder, project):
     """Build the exported sources and record immutable image identities."""
     source = args.source.resolve()
@@ -195,6 +231,11 @@ def freeze(args, folder, project):
         (API, "Dockerfile", ["--target", "ocr-api"], "python"),
         (MODEL, args.recipe, [], "python3"),
     ):
+        if service == API and args.api_from:
+            state["images"][API] = shared_api(
+                args.campaign, args.api_from, args.device, state["uuid"], files
+            )
+            continue
         tag = f"{project}-{service}:{signature[:16]}"
         iid = folder / f"{service}-{args.device}.iid"
         command(
@@ -614,10 +655,11 @@ def main(argv=None):
     parser.add_argument("--variant", required=True)
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--source", type=Path)
+    parser.add_argument("--api-from")
     parser.add_argument("--allow-source", action="append", default=[])
     parser.add_argument(
         "--recipe",
-        choices=("Dockerfile.vllm", "Dockerfile.vllm-033"),
+        choices=("Dockerfile.vllm", "Dockerfile.vllm-033", "Dockerfile.vllm-036"),
         default="Dockerfile.vllm",
     )
     parser.add_argument("--env-file", type=Path, default=ROOT / ".env")
@@ -626,6 +668,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     project = project_name(args.campaign, args.variant, args.device)
     folder = args.campaign.resolve() / args.variant
+    if args.api_from is not None and (
+        not args.api_from or args.action != "freeze" or args.variant == "A"
+    ):
+        parser.error("--api-from requires a candidate freeze")
     if args.variant == "A" and (
         args.recipe != "Dockerfile.vllm"
         or args.slots is not None

@@ -1,0 +1,16 @@
+# syntax=docker/dockerfile:1.7
+FROM vllm/vllm-openai:v0.36.0@sha256:690e6f539ad5745f0637f6eb0aff180733778e80c3a15fbed66952b131456aa2
+
+# Repository/Launchpad administration is unnecessary in the model server.
+RUN apt-get purge -y python3-apt python3-httplib2 python3-oauthlib \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements/vllm-security.txt /tmp/vllm-security.txt
+# Torch 2.14.0+cu132 requires NCCL 2.30.7 instead of the bundled 2.32.3.
+# Replace only the trial copy of the 0.32 pin.
+# SDM uses neither LMCache nor the CUDA 12 NIXL metapackage.
+RUN sed -i 's/^nvidia-nccl-cu13==2\.29\.7/nvidia-nccl-cu13==2.30.7/' /tmp/vllm-security.txt \
+    && python3 -m pip uninstall -y lmcache nixl \
+    && python3 -m pip install --no-cache-dir -r /tmp/vllm-security.txt \
+    && python3 -m pip check \
+    && rm /tmp/vllm-security.txt
