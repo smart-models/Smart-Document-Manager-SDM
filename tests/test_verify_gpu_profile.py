@@ -119,6 +119,43 @@ async def test_document_requires_all_pages(tmp_path, count, location, error):
     assert "private" not in str(row) and "secret" not in str(row)
 
 
+def test_page_count_closes_pdf_without_context_manager(monkeypatch):
+    """The pinned pypdfium2 4.30.1 document cannot be used in a with statement."""
+    import sys
+    from types import SimpleNamespace
+
+    closed = []
+
+    class Document:
+        def __init__(self, path):
+            self.path = path
+
+        def __len__(self):
+            return 38
+
+        def close(self):
+            closed.append(self.path)
+
+    monkeypatch.setitem(sys.modules, "pypdfium2", SimpleNamespace(PdfDocument=Document))
+    assert profile.page_count("report.pdf") == 38
+    assert closed == ["report.pdf"]
+
+
+async def test_document_rejects_unexpected_page_count(tmp_path, monkeypatch):
+    import argparse
+
+    monkeypatch.setattr(profile, "page_count", lambda path: 20)
+    args = argparse.Namespace(
+        scenario="document",
+        pdf=tmp_path / "report.pdf",
+        expected_pages=38,
+        output_dir=tmp_path / "out",
+    )
+    with pytest.raises(ValueError, match="page count"):
+        await profile.run(args)
+    assert not args.output_dir.exists()
+
+
 def test_repeat_unique_prefix(tmp_path):
     crops = []
     for i in range(2):

@@ -13,9 +13,10 @@ from scripts.verify_storage_live import Verification
 @pytest.mark.parametrize(
     "extra", [None, "input.png", "input.pdf", "input.bin", "input.md"]
 )
-def test_unnamed_markdown_is_not_an_uploaded_original(extra):
+# Random codes may start with an underscore or contain the field separator.
+@pytest.mark.parametrize("job", ["test0001", "_est0001", "a__b__c1"])
+def test_unnamed_markdown_is_not_an_uploaded_original(extra, job):
     source = b"synthetic upload"
-    job = "test0001"
     key = f"input.png__20261215T000000000000Z__{job}/manifest.json"
     files = {"input.md": b"recognized text"}
     if extra:

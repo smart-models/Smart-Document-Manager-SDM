@@ -30,19 +30,24 @@ class Item:
     expected: int
 
 
+def page_count(path):
+    """Count PDF pages. The pinned pypdfium2 has no document context manager."""
+    import pypdfium2 as pdfium
+
+    pdf = pdfium.PdfDocument(path)
+    try:
+        return len(pdf)
+    finally:
+        pdf.close()
+
+
 def corpus(root, scenario):
     """Validate the frozen workload before making any requests."""
     docs = []
     crops = []
     if scenario != "crops":
-        import pypdfium2 as pdfium
-
         for path in sorted((root / "native-pdf").glob("*.pdf")):
-            pdf = pdfium.PdfDocument(path)
-            try:
-                docs.append(Item(path, "parse", min(len(pdf), 20)))
-            finally:
-                pdf.close()
+            docs.append(Item(path, "parse", min(page_count(path), 20)))
         if len(docs) != 5 or sum(d.expected for d in docs) != 88:
             raise ValueError("Expected five native PDFs with 88 selected pages")
     if scenario != "native":
@@ -171,13 +176,10 @@ def trial_target(args):
 async def run(args):
     """Time one reproducible scenario with bounded clients and separate clocks."""
     if args.scenario == "document":
-        import pypdfium2 as pdfium
-
         if not args.pdf or not args.expected_pages or args.expected_pages < 1:
             raise ValueError("Expected a PDF and positive page count")
-        with pdfium.PdfDocument(args.pdf) as pdf:
-            if len(pdf) != args.expected_pages:
-                raise ValueError("Unexpected PDF page count")
+        if page_count(args.pdf) != args.expected_pages:
+            raise ValueError("Unexpected PDF page count")
         docs, crops = [Item(args.pdf, "parse", args.expected_pages)], []
     else:
         docs, crops = corpus(args.corpus, args.scenario)

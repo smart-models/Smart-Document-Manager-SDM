@@ -30,7 +30,7 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 # Direct script execution needs the repository root before local imports.
-from ocrserver.archive_names import safe_filename  # noqa: E402
+from ocrserver.archive_names import parse_prefix, safe_filename  # noqa: E402
 from storage.bootstrap import client, ensure_user, policies, provision  # noqa: E402
 from scripts.stack_core import live_timeout  # noqa: E402
 
@@ -328,11 +328,13 @@ class Verification:
         require(
             manifest["job_id"] == response.headers["x-ocr-job-id"], "Job ID differs"
         )
+        # The random code may contain the "__" separator, so splitting is unsafe.
+        address = parse_prefix(key.removesuffix("manifest.json"))
         require(
-            re.fullmatch(r"[^/]+__\d{8}T\d{12}Z__[A-Za-z0-9_-]{8}/manifest\.json", key)
-            is not None
-            and key.rsplit("__", 1)[-1].removesuffix("/manifest.json")
-            == manifest["job_id"],
+            address is not None
+            and address["filename"] is not None
+            and key.endswith("/manifest.json")
+            and address["job"] == manifest["job_id"],
             "Archive key does not follow the filename/date/code format",
         )
         if manifest["source"].get("original_name"):
@@ -341,7 +343,7 @@ class Verification:
                 manifest["source"].get("extension", "bin"),
             )
             require(
-                key.split("/", 1)[0].rsplit("__", 2)[0] == expected_name,
+                address["filename"] == expected_name,
                 "Archive filename does not correspond to the source filename",
             )
         blobs = {}
