@@ -131,6 +131,14 @@ Use two or more distinct decimal indices without spaces, signs or leading
 zeroes for a group. The order is preserved. Archive-only mode rejects both
 explicit GPU switches and ignores both inherited selections.
 
+On large hosts, OpenBLAS and OpenMP can size their thread pools from the
+host CPU count and exhaust the container's 200-task limit. Compose sets
+`OPENBLAS_NUM_THREADS` and `OMP_NUM_THREADS` to 8 for vLLM and 4 for
+`ocr-api`. These per-process settings stay fixed if you change `OCR_API_CPUS`.
+In a GPU group, each engine and worker uses its share of 8 and 4 respectively,
+rounded down to at least one thread. The CPU-only entrypoints set their own
+thread counts.
+
 The experimental group runs one private model and OCR worker per selected
 GPU. Each model must fit on its own GPU. Independent documents can run
 concurrently. Each document stays on one worker. Only the coordinator serves

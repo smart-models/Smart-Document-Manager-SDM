@@ -127,6 +127,10 @@ def _pair(index: int, count: int, uuid: str, limits: dict[str, str]) -> str:
     model_limits.update(
         SDM_RUNTIME_ID=runtime, SDM_GPU_UUID=uuid, SDM_GPU_INDEX=str(index)
     )
+    worker_cpus, model_cpus = 4 / count, 8 / count
+    for service_env, cpus in ((env, worker_cpus), (model_limits, model_cpus)):
+        threads = str(max(1, int(cpus)))
+        service_env.update(OPENBLAS_NUM_THREADS=threads, OMP_NUM_THREADS=threads)
     device = {"driver": "nvidia", "device_ids": [str(index)], "capabilities": ["gpu"]}
     deploy = json.dumps({"resources": {"reservations": {"devices": [device]}}})
     # Share the previous CPU ceilings between replicas. Keep an independent
@@ -148,7 +152,7 @@ def _pair(index: int, count: int, uuid: str, limits: dict[str, str]) -> str:
       - ./vllm:/app/launcher:ro
       - ./ocrserver:/app/ocrserver:ro
     mem_limit: 16g
-    cpus: {8 / count:.3f}
+    cpus: {model_cpus:.3f}
   {worker}:
     extends: {{file: compose.yml, service: ocr-api}}
     container_name: {worker}
@@ -166,7 +170,7 @@ def _pair(index: int, count: int, uuid: str, limits: dict[str, str]) -> str:
       - runtime-g{index}:/app/runtime:ro
       - ./calibration:/app/calibration:ro
     secrets: [{SECRET}]
-    cpus: {4 / count:.3f}
+    cpus: {worker_cpus:.3f}
     healthcheck: !override
       test: {json.dumps(["CMD", "python", "-c", PROBE])}
       interval: 15s

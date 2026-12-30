@@ -130,6 +130,17 @@ def test_cpu_defaults_preserve_gpu_and_archive_quotas(overlay):
         assert float(services["vllm-paddleocr"]["cpus"]) == 8
 
 
+def test_gpu_thread_limits_ignore_host_environment():
+    config = render_config(
+        overlay=None, OPENBLAS_NUM_THREADS="64", OMP_NUM_THREADS="64"
+    )
+    for name, threads in (("vllm-paddleocr", "8"), ("ocr-api", "4")):
+        service = config["services"][name]
+        assert service["environment"]["OPENBLAS_NUM_THREADS"] == threads
+        assert service["environment"]["OMP_NUM_THREADS"] == threads
+        assert service["pids_limit"] == 200
+
+
 def test_cpu_launch_caps_reach_both_services_on_a_small_vm(monkeypatch):
     monkeypatch.setattr(gpu_launch, "command", lambda *args: "3")
     env, _ = parse_input(Path(".env.example").read_text(encoding="utf-8"))

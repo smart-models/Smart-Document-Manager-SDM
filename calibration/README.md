@@ -217,7 +217,15 @@ python -m pytest tests/test_calibration.py tests/test_autotune.py tests/test_aut
 |---|---|
 | `test_calibration.py` reports a SHA-256 mismatch | A fixture or `ground_truth.json` was modified; revert unintended edits or update `manifest.json` intentionally |
 | `Bundled calibration font is missing` | Confirm `calibration/fonts/DejaVuSans.ttf` is present and included in `.dockerignore` exceptions |
+| First warm-up times out while the layout model downloads | Check the API logs and the persistent PaddleX cache. The warm-up uses `OCR_PAGE_TIMEOUT`. Increasing only `OCR_AUTOTUNE_MAX_SECONDS` leaves that timeout unchanged. |
+| Calibration succeeds with two lanes | Inspect `measurements[].rejection_reasons` in the saved profile. A changed digit, a different table structure or an unresolved table warning on one input can rule out a faster setting. If the reader loops on dot leaders, compare the extracted fields with `form943.pdf`. |
 | All autotune candidates fail quality gate on live GPU | Check `vllm-paddleocr` model health and inspect per-candidate CER logs from `autotune_entrypoint.py` |
+
+To resume the automatic search, clear `OCR_VL_LANES` and enable
+`OCR_AUTOTUNE=quick` or `full`. A fixed count becomes the baseline
+itself and remains in effect even on fallback. Set `OCR_AUTOTUNE_FORCE=true`
+for one launch to repeat a cached sweep. Check `autotune.action` and
+`autotune.effective.vl_lanes` in `/health`.
 
 ## Invariants
 
