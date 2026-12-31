@@ -109,5 +109,31 @@
     "reason": "CVE-2026-145808 is a model-pin bypass in the HTTP handlers of the transformers serve command. The container executes vllm serve through stage1_entrypoint.py; neither vLLM nor LMCache references the transformers serve command, so those handlers are never started. The fix exists only in 5.25.0 and later, while vLLM 0.33.0 requires transformers <5.21.0. Review again when vLLM allows a fixed release.",
     "source": "https://github.com/huggingface/transformers/security/advisories/GHSA-p9cj-vqc4-6qf6",
     "image_id": "sha256:0dd9993dd02a3cf43784213e0deac17e8fdc88997672c9a2c8fa266ff502feeb"
+  },
+  {
+    "lock": "app-py311-linux.txt",
+    "sha256": "08471710944233190799094b9f3ffb7d9cccec7719b5b7114969cfb082003766",
+    "package": "pillow",
+    "version": "13.0.0",
+    "advisories": [
+      "GHSA-rr9w-vmjp-9cg9"
+    ],
+    "expires": "2027-01-31",
+    "reason": "CVE-2026-137940 crashes a process that runs an ImageMath integer division or modulo by -1 on a crafted mode-I image, for example from a TIFF. No fixed Pillow release exists on 2026-12-31. In the ocr-api GPU image, neither the SDM code nor any installed Python package outside Pillow itself references ImageMath, so opening an uploaded image never reaches the affected operators. Review again on a new Pillow release, or if SDM or a dependency starts to use ImageMath.",
+    "source": "https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9",
+    "image_id": "sha256:a429c6ab38b737133e06f7c5421ed67894be18adb1260ad3d15451ff487fa807"
+  },
+  {
+    "lock": "cpu-py311-linux.txt",
+    "sha256": "f82f9ca751c88882de8088ff19c57705356b7d4553500af45fb0cc982026532d",
+    "package": "pillow",
+    "version": "13.0.0",
+    "advisories": [
+      "GHSA-rr9w-vmjp-9cg9"
+    ],
+    "expires": "2027-01-31",
+    "reason": "CVE-2026-137940 crashes a process that runs an ImageMath integer division or modulo by -1 on a crafted mode-I image, for example from a TIFF. No fixed Pillow release exists on 2026-12-31. In the ocr-api CPU image, neither the SDM code nor any installed Python package outside Pillow itself references ImageMath, so opening an uploaded image never reaches the affected operators. Review again on a new Pillow release, or if SDM or a dependency starts to use ImageMath.",
+    "source": "https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9",
+    "image_id": "sha256:1a26a191d577df4c6e7f7b858000a8165bfd53b5493e5311cea148100f11f728"
   }
 ]
