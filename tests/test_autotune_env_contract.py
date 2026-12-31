@@ -514,7 +514,7 @@ def test_verified_engine_cap_and_fallback(tmp_path, monkeypatch):
             "compute_capability": [8, 0],
         },
         "tier": {"max_num_seqs": 1},
-        "vllm_version": "0.32.0",
+        "vllm_version": "0.33.0",
         "model": DEFAULT_MODEL_REPO,
         "command": [
             "vllm",

@@ -116,11 +116,9 @@ def verify_source(source, variant, allow=()):
             set(files)
             - tracked
             - {
-                "Dockerfile.vllm-033",
                 "Dockerfile.vllm-036",
                 "benchmarks/gpu/vllm-036.json",
                 "benchmarks/gpu/compose.trial.yml",
-                "benchmarks/gpu/vllm-033.json",
             }
             - set(allow)
         )
@@ -179,7 +177,6 @@ def image_id(tag):
 
 ENGINE_ONLY = {
     "Dockerfile.vllm",
-    "Dockerfile.vllm-033",
     "Dockerfile.vllm-036",
     "requirements/vllm-security.txt",
     "ocrserver/autotune/tiers.py",
@@ -659,7 +656,7 @@ def main(argv=None):
     parser.add_argument("--allow-source", action="append", default=[])
     parser.add_argument(
         "--recipe",
-        choices=("Dockerfile.vllm", "Dockerfile.vllm-033", "Dockerfile.vllm-036"),
+        choices=("Dockerfile.vllm", "Dockerfile.vllm-036"),
         default="Dockerfile.vllm",
     )
     parser.add_argument("--env-file", type=Path, default=ROOT / ".env")

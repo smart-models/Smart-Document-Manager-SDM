@@ -168,7 +168,7 @@ def _validate_group(config, devices, root):
             or w.get("entrypoint") != ["python", "-m", "ocrserver.gpu_worker"]
             or w["image"] != api["image"]
             or m.get("entrypoint") != ["python3", "/app/launcher/stage1_entrypoint.py"]
-            or m["image"] != "ocr-vllm:0.32.0-security"
+            or m["image"] != "ocr-vllm:0.33.0-security"
         ):
             errors.append(f"GPU {i} has an unexpected image, network or model route.")
         if (

@@ -799,3 +799,50 @@ async def test_calibration_counts_only_unresolved_tables(monkeypatch, reread, ex
     (structure,) = result["_table_signatures"]
     assert sum(part[0] == "td" for part in structure) == 4
     assert ("☐",) in structure
+
+
+@pytest.mark.parametrize(
+    "total,free,objective,tokens",
+    [
+        (8188, 7680, "balanced", 8192),
+        (10240, 9900, "balanced", 8192),
+        (12288, 11900, "balanced", 8192),
+        (16384, 15900, "balanced", 16384),
+        (24576, 23800, "balanced", 16384),
+        (144384, 140000, "balanced", 16384),
+        (49152, 8192, "throughput", 8192),  # large card, little free memory
+    ],
+)
+def test_token_budget_follows_engine_allocation(total, free, objective, tokens):
+    gpu = GpuInfo(
+        "card",
+        "id",
+        total // 1024,
+        (8, 9),
+        free / 1024,
+        total / 1024,
+        total_bytes=total << 20,
+        free_bytes=free << 20,
+    )
+    env = {"OCR_TUNING_OBJECTIVE": objective}
+    tier = select_tier(gpu, env)
+    command = build_vllm_command(tier, "model", 8080, env)
+    assert tier["max_num_batched_tokens"] == tokens
+    assert command[command.index("--max-num-batched-tokens") + 1] == str(tokens)
+    assert command[command.index("--max-model-len") + 1] == "16384"
+
+
+def test_explicit_token_budget_wins():
+    env = {"OCR_VLLM_MAX_NUM_BATCHED_TOKENS": "12288"}
+    tier = select_tier(None, env)
+    assert tier["max_num_batched_tokens"] == 12288
+    command = build_vllm_command(tier, "model", 8080, env)
+    assert command[command.index("--max-num-batched-tokens") + 1] == "12288"
+
+
+def test_small_change_in_free_memory_keeps_the_command():
+    def command(free):
+        gpu = GpuInfo("rtx-4060", "id", 7, (8, 9), free, 8.0)
+        return build_vllm_command(select_tier(gpu, {}), "model", 8080)
+
+    assert command(7.5) == command(6.0)

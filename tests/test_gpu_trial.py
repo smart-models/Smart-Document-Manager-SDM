@@ -141,7 +141,7 @@ def test_secrets_are_not_recorded():
 
 def test_cli_blocks_reference_override_and_bad_paths(tmp_path):
     for extra in (
-        ["--recipe", "Dockerfile.vllm-033"],
+        ["--recipe", "Dockerfile.vllm-036"],
         ["--lanes", "4"],
         ["--slots", "1"],
     ):

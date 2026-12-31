@@ -25,7 +25,7 @@ LEGACY_DISPLAY_NAMES = ("Personal Smart OCR",)
 STABLE_COMPOSE_IDENTIFIERS = (
     "ocr-api:latest",
     "personal-smart-ocr-mcp:latest",
-    "ocr-vllm:0.32.0-security",
+    "ocr-vllm:0.33.0-security",
     "ocr-vllm-model-cache",
     "ocr-autotune-profile",
     "ocr-paddlex-cache",

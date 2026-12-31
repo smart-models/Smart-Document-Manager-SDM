@@ -30,7 +30,10 @@ runs in the `ocr-api` container after `vllm-paddleocr` becomes healthy.
    runtime and calibrate API-side concurrency.
 2. **Explicit environment overrides win over automatic tier selection.**
    Leaving `OCR_VLLM_GPU_MEM_UTIL` and `OCR_VLLM_MAX_NUM_SEQS` empty allows
-   GPU-based selection. `OCR_VLLM_MAX_NUM_BATCHED_TOKENS` defaults to 16384.
+   GPU-based selection. `OCR_VLLM_MAX_NUM_BATCHED_TOKENS` defaults to 16384
+   when vLLM receives at least 5.5 GiB of VRAM and to 8192 below that. The
+   encoder reserves memory in proportion to this budget, so a smaller
+   allocation needs the lower value to keep room for the KV cache.
    Memory uses estimated weights/runtime/KV needs capped by free VRAM; max
    sequences is 16 below 16 GiB, 32 from 16 GiB and 64 from 24 GiB.
 3. **Immutable model revision pin.** `DEFAULT_MODEL_REVISION`
@@ -44,8 +47,8 @@ runs in the `ocr-api` container after `vllm-paddleocr` becomes healthy.
    client is the `ocr-api` container on the private network. Without the flag,
    vLLM ≥0.26 rejects every request with a 400 `mm_processor_kwargs` error.
 5. **Hardened derived image (`Dockerfile.vllm`).** The `vllm-paddleocr` container
-   runs a thin security layer (`ocr-vllm:0.32.0-security`) over the digest-pinned
-   upstream `vllm/vllm-openai:v0.32.0` image, removing unused OS/Python packages
+   runs a thin security layer (`ocr-vllm:0.33.0-security`) over the digest-pinned
+   upstream `vllm/vllm-openai:v0.33.0` image, removing unused OS/Python packages
    with known advisories and repairing NCCL metadata.
 
 ## Map of the code
@@ -75,13 +78,13 @@ Configured via `.env` and `compose.yml` (Sections 02 and 09):
 | Variable | Default | Effect |
 |---|---|---|
 | `OCR_GPU_DEVICE` | empty → `0` | Docker/NVIDIA index of the one GPU Compose reserves for `vllm-paddleocr` and `ocr-api`; it is device 0 inside both containers. Launcher override: `--gpu-device` / `-GpuDevice` |
-| `OCR_VLLM_IMAGE` | `ocr-vllm:0.32.0-security` | Image tag run by `vllm-paddleocr` |
+| `OCR_VLLM_IMAGE` | `ocr-vllm:0.33.0-security` | Image tag run by `vllm-paddleocr` |
 | `OCR_VLLM_PORT` | `8080` (internal) | Container listener port (`OCR_VLLM_DOCS_PORT=8081` on host loopback) |
 | `OCR_VLLM_SERVED_MODEL_NAME` | empty → `PaddleOCR-VL-0.9B` | `--served-model-name` alias expected by `ocr-api` |
 | `OCR_VLLM_MODEL_REVISION` | empty → `104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5` (PaddleOCR-VL 1.8) | Immutable Hugging Face revision passed to `--revision`; `ocr-api` resolves the same default |
 | `OCR_VLLM_GPU_MEM_UTIL` | empty (hardware-selected) | Override `--gpu-memory-utilization` (`(0, 1]`), checked against known free VRAM and estimated minimum footprint |
 | `OCR_VLLM_MAX_NUM_SEQS` | empty (tier-selected) | Override `--max-num-seqs` |
-| `OCR_VLLM_MAX_NUM_BATCHED_TOKENS` | empty → `16384` | Positive integer `--max-num-batched-tokens` |
+| `OCR_VLLM_MAX_NUM_BATCHED_TOKENS` | empty → `16384`, or `8192` below 5.5 GiB of allocated VRAM | Positive integer `--max-num-batched-tokens` |
 | `OCR_VLLM_MAX_MODEL_LEN` | `16384` | `--max-model-len` context length |
 | `OCR_VLLM_ENFORCE_EAGER` | empty → `false` | Pass `--enforce-eager` when true |
 | `OCR_VLLM_MM_PROCESSOR_CACHE_GB` | empty → `0` | Nonnegative integer processor-cache GiB |
@@ -161,6 +164,8 @@ docker build --check -f Dockerfile.vllm .
 | Symptom | Next check |
 |---|---|
 | `vllm-paddleocr` exits during startup | Inspect `stack.ps1 logs -Service vllm-paddleocr`: check free VRAM, `OCR_VLLM_GPU_MEM_UTIL` and `OCR_VLLM_ENFORCE_EAGER=true`; memory selection is an estimate, not an OOM guarantee |
+| `ocr-api` runs out of GPU memory on a card shared with other processes | Set `OCR_VLLM_GPU_MEM_UTIL` so that the free VRAM covers vLLM plus `OCR_LAYOUT_GPU_MEMORY_MB`. The `balanced` estimate is capped by free VRAM but does not reserve the layout share |
+| Launcher refuses `OCR_VLLM_IMAGE` after an upgrade | The env file still names the engine of another release. Set the default shown in the message |
 | `ocr-api` cannot read `vllm-hardware.json` | Verify `ocr-runtime-profile` volume mount and `0o644` file mode in `stage1_entrypoint.py` |
 | Dependency inventory test fails after changing `Dockerfile.vllm` | Refresh `requirements/locks/vllm-py312-linux.txt` and `requirements/inventory.json` |
 
