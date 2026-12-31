@@ -8,10 +8,10 @@
   },
   "mcp": {
     "image": "personal-smart-ocr-mcp:latest",
-    "image_id": "sha256:3c4388deab8b90a043893f896215a6b8c1a82aeefa93337e4e30a62fd8d9177e",
+    "image_id": "sha256:39dd037efbbddaaf250d14a721ac5ba2322aa8dc886a0f686612172cfb2509fc",
     "python": "3.11.16",
     "lock": "mcp-py311-linux.txt",
-    "sha256": "82a642b344bec4cf95356d198c92033386d1271f7f67a02b8ff790225e70cf54"
+    "sha256": "1b6fef519af3692da1ef7fee0cad99720ff2f06b001519abb4ab36bd2d381401"
   },
   "vllm": {
     "image": "ocr-vllm:0.33.0-security",
