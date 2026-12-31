@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from ocrserver.autotune.gates import table_signature
 from ocrserver.autotune.profile import AutotuneConfig, load_profile
 from ocrserver.autotune.runner import run
 
@@ -366,6 +367,152 @@ def test_form_check_does_not_promote_a_regression(mode, failure):
         rejected["rejection_reasons"]
     )
     assert "private" not in str(report)
+
+
+def _form_table(*, fields):
+    """Build the main Form 943 table, with or without its input fields."""
+    rows = [[str(n), f"Line {n} & tax", str(n)] for n in range(1, 16)]
+    rows.append(["16a", "Overpayment", ""])
+    rows.append(["16b", "Check one: Apply to next return. Send a refund.", ""])
+    if fields:
+        rows = [[*row, ""] for row in rows]
+        rows[-1][1] = "Check one: ☐ Apply to next return. &#x2610; Send a refund."
+    cells = ("".join(f"<td>{cell}</td>" for cell in row) for row in rows)
+    return "<table>" + "".join(f"<tr>{row}</tr>" for row in cells) + "</table>"
+
+
+LOST = _form_table(fields=False)
+COMPLETE = _form_table(fields=True)
+OTHER = "<table><tr><td>Name</td><td>☐</td></tr></table>"
+
+
+def _form_reading(table, other=OTHER):
+    """Return a private form reading whose normalized text never changes."""
+    reading = _gpu_measure(10, 1, "line 1")
+    reading["_table_signatures"] = [table_signature(table + other)]
+    reading["_form_tables"] = [(0, 5, table), (1, 2, other)]
+    return reading
+
+
+def _run_form_check(baseline, candidate, mode="quick"):
+    """Calibrate with scripted form readings; lanes above two share a script."""
+    seen = Counter()
+
+    def measure(params, items):
+        lanes = params["vl_lanes"]
+        if len(items) > 1:
+            return _gpu_measure(lanes, len(items))
+        readings = baseline if lanes == 2 else candidate
+        seen[lanes] += 1
+        return readings[seen[lanes] - 1]
+
+    return run(
+        AutotuneConfig(mode=mode), {"layout_device_type": "gpu"}, {}, measure_fn=measure
+    )
+
+
+@pytest.mark.parametrize("mode", ["quick", "full"])
+@pytest.mark.parametrize(
+    "baseline,candidate,reason",
+    [
+        ((LOST, COMPLETE), (COMPLETE, COMPLETE), None),
+        ((COMPLETE, LOST), (COMPLETE, COMPLETE), None),
+        ((LOST, LOST), (COMPLETE, COMPLETE), None),
+        ((LOST, COMPLETE), (COMPLETE, LOST), None),
+        ((LOST, LOST), (LOST, COMPLETE), "new variation"),
+        ((LOST, LOST), (COMPLETE, LOST), "new variation"),
+        ((COMPLETE, COMPLETE), (LOST, COMPLETE), "differ from baseline"),
+        ((COMPLETE, COMPLETE), (COMPLETE, LOST), "differ from baseline"),
+        ((COMPLETE, COMPLETE), (LOST, LOST), "differ from baseline"),
+        ((LOST, COMPLETE), (LOST, LOST), "differ from baseline"),
+    ],
+)
+def test_form_check_admits_restored_fields_but_not_lost_ones(
+    mode, baseline, candidate, reason
+):
+    report = _run_form_check(
+        [_form_reading(table) for table in baseline],
+        [_form_reading(table) for table in candidate],
+        mode,
+    )
+    assert report["decisions"]["vl_lanes"] == (2 if reason else 8)
+    if reason:
+        assert reason in str(report["measurements"][-1]["rejection_reasons"])
+    # Form contents stay in memory and never reach the saved evidence.
+    assert "<td>" not in str(report) and "_form_tables" not in str(report)
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        COMPLETE.replace("☐ Apply", "Apply"),
+        COMPLETE.replace("☐ Apply", "☐ ☐ Apply"),
+        COMPLETE.replace("☐ Apply to", "Apply ☐ to"),
+        COMPLETE.replace("☐ Apply", "Apply").replace("Line 3", "☐ Line 3"),
+        COMPLETE.replace("☐ Apply", "☑ Apply"),
+        COMPLETE.replace("<td></td></tr>", "<td>0</td></tr>", 1),
+        COMPLETE.replace("<td></td></tr>", "</tr>", 1),
+        COMPLETE.replace("Line 3 &", "Line 3 -"),
+        COMPLETE.replace(
+            "<tr><td>7</td><td>Line 7 & tax</td><td>7</td><td></td></tr>", ""
+        ),
+        COMPLETE.replace("<td>7</td>", '<td colspan="2">7</td>', 1),
+    ],
+)
+def test_form_check_admits_only_the_known_form_fields(table):
+    assert table != COMPLETE
+    report = _run_form_check(
+        [_form_reading(LOST), _form_reading(LOST)],
+        [_form_reading(table), _form_reading(table)],
+    )
+    assert report["decisions"]["vl_lanes"] == 2
+
+
+AMOUNTS = "<table><tr><td>Jan.</td><td>-10</td><td></td></tr></table>"
+
+
+@pytest.mark.parametrize("mode", ["quick", "full"])
+@pytest.mark.parametrize(
+    "before,after,lanes",
+    [
+        ("", "", 8),
+        ("-10", "10", 2),
+        ("-10", "(10)", 2),
+        ("Jan.", "Jan", 2),
+        ("<td>-10</td><td></td>", "<td></td><td>-10</td>", 2),
+    ],
+)
+def test_restored_form_fields_cannot_mask_changed_cells_elsewhere(
+    mode, before, after, lanes
+):
+    # Normalized text and table shape stay equal in every case.
+    changed = AMOUNTS.replace(before, after)
+    assert (changed == AMOUNTS) is (lanes == 8)
+    assert table_signature(changed) == table_signature(AMOUNTS)
+    report = _run_form_check(
+        [_form_reading(LOST, AMOUNTS), _form_reading(LOST, AMOUNTS)],
+        [_form_reading(COMPLETE, changed), _form_reading(COMPLETE, changed)],
+        mode,
+    )
+    assert report["decisions"]["vl_lanes"] == lanes
+
+
+@pytest.mark.parametrize("change", ["other table", "missing", "moved", "digits", "cer"])
+def test_restored_form_fields_cannot_mask_another_change(change):
+    readings = [_form_reading(COMPLETE), _form_reading(COMPLETE)]
+    for reading in readings:
+        if change == "other table":
+            reading.update(_form_reading(COMPLETE, OTHER.replace("☐", "☑")))
+        if change == "missing":
+            del reading["_form_tables"]
+        if change == "moved":
+            reading["_form_tables"] = [(1, 5, COMPLETE), (1, 2, OTHER)]
+        if change == "digits":
+            reading["outputs"] = ["line 2"]
+        if change == "cer":
+            reading["cers"] = [0.02]
+    report = _run_form_check([_form_reading(LOST), _form_reading(LOST)], readings)
+    assert report["decisions"]["vl_lanes"] == 2
 
 
 @pytest.mark.parametrize(

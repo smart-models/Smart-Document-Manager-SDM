@@ -16,7 +16,7 @@ from pathlib import Path
 from calibration.generate import normalize_text
 from ocrserver.autotune.fingerprint import build_fingerprint
 from ocrserver.autotune.gates import cer, table_signature
-from ocrserver.autotune.profile import AutotuneConfig
+from ocrserver.autotune.profile import FORM_NAME, AutotuneConfig
 from ocrserver.autotune.runtime import RuntimeEnvironment
 from ocrserver.autotune.runner import MeasurementIsolationError, run as run_autotune
 from ocrserver.autotune.tiers import _env_bool, detect_gpu
@@ -186,7 +186,12 @@ async def _async_measure(
         await pipeline.initialize(settings.request_timeout)
         load_seconds = time.monotonic() - started
         result = await _measure_workload(
-            pipeline, candidate, workload, vllm_url, settings
+            pipeline,
+            candidate,
+            workload,
+            vllm_url,
+            settings,
+            keep_tables=[item.name for item in items] == [FORM_NAME],
         )
         result["load_seconds"] = load_seconds
         return result
@@ -216,6 +221,8 @@ async def _measure_workload(
     workload: list,
     vllm_url: str,
     settings: Settings | None = None,
+    *,
+    keep_tables: bool = False,
 ) -> dict:
     """Warm the pipeline, time sequential fixtures and sample vLLM memory usage.
 
@@ -223,6 +230,8 @@ async def _measure_workload(
     page results. Stop the metrics monitor before computing normalized output
     and CER so scoring cannot distort throughput or memory sampling. Return
     measured timings, quality, KV-cache peak and per-measurement preemption data.
+    With ``keep_tables``, also keep each table's page, position and original HTML
+    in memory for the form check. The runner never saves or logs them.
     """
     from ocrserver.pdf_utils import rasterize_pdf_bgr
 
@@ -241,6 +250,7 @@ async def _measure_workload(
     durations: list[float] = []
     reread_seconds: list[float] = []
     markdowns: list[str] = []
+    form_tables: list[tuple[int, int, str]] = []
     page_count = 0
     unresolved_tables = 0
 
@@ -303,6 +313,13 @@ async def _measure_workload(
                 for suspect in (page.get("quality") or {}).get("suspects") or []
             )
             markdowns.append("\n".join(result["markdown"] for result in results))
+            if keep_tables:
+                form_tables.extend(
+                    (page, position, block.content)
+                    for page, result in enumerate(results)
+                    for position, block in enumerate(result.get("blocks") or [])
+                    if "<table" in block.content
+                )
     finally:
         monitor_stop.set()
         try:
@@ -338,7 +355,7 @@ async def _measure_workload(
         else False
     )
 
-    return {
+    measured = {
         "pages_per_min": ppm,
         "unresolved_tables": unresolved_tables,
         "cers": cers,
@@ -352,6 +369,9 @@ async def _measure_workload(
         "had_preemption": had_preemption,
         "warmup_seconds": warmup_seconds,
     }
+    if keep_tables:
+        measured["_form_tables"] = form_tables
+    return measured
 
 
 def prepare(env: Mapping[str, str] | None = None) -> dict:

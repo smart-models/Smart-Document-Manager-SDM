@@ -2,10 +2,22 @@
 
 from __future__ import annotations
 
+import html
 import math
+import re
 import statistics
 from dataclasses import dataclass
 from html.parser import HTMLParser
+
+from ocrserver.quality import needs_form_check, restores_form_fields
+
+# Shape of the main Form 943 table when a reading loses its input fields, and
+# the line that prints the only two boxes of that table.
+_FORM_ROWS, _FORM_COLUMNS = 17, 3
+_FORM_BOXES = re.compile(
+    r"<td>16b</td><td>[^<☐]*☐\s*Apply to next return\."
+    r"\s*☐\s*Send a refund\.\s*</td>"
+)
 
 
 class _TableStructure(HTMLParser):
@@ -46,6 +58,40 @@ def table_signature(markdown: str) -> tuple:
     parser.feed(markdown)
     parser.close()
     return tuple(parser.parts)
+
+
+def restores_form_943(
+    reference: list[tuple[int, int, str]], candidate: list[tuple[int, int, str]]
+) -> bool:
+    """Accept a reading that only adds the known input fields of Form 943.
+
+    Each table is ``(page, block position, original HTML)``. A reread of the
+    main table can lose the blank amount column and the two unchecked boxes of
+    line 16b. The candidate may restore exactly those. Every other table must
+    keep its position and identical HTML: normalized text and structure alone
+    would miss a lost minus sign or an amount moved to an adjacent cell. The
+    opposite change stays a loss.
+    """
+    if [table[:2] for table in reference] != [table[:2] for table in candidate]:
+        return False
+    changed = [
+        (before, after)
+        for (*_, before), (*_, after) in zip(reference, candidate, strict=True)
+        if before != after
+    ]
+    if len(changed) != 1:
+        return False
+    before, after = changed[0]
+    text = html.unescape(after)
+    return (
+        # A plain rectangular grid without boxes, so counting tags is exact.
+        needs_form_check(before)
+        and before.count("<tr>") == _FORM_ROWS
+        and before.count("<td>") == _FORM_ROWS * _FORM_COLUMNS
+        and restores_form_fields(before, after)
+        and text.count("☐") == 2
+        and _FORM_BOXES.search(text) is not None
+    )
 
 
 @dataclass(frozen=True)

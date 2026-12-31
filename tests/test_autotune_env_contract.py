@@ -230,7 +230,9 @@ async def test_layout_initialization_precedes_page_warmup(monkeypatch):
     transport = httpx.MockTransport(lambda _: httpx.Response(200))
     monkeypatch.setattr(httpx, "AsyncClient", lambda: factory(transport=transport))
     monkeypatch.setattr("ocrserver.pipeline_backend.PipelineBackend", Pipeline)
-    item = SimpleNamespace(kind="text", path="plain_text.png", ground_truth="ok")
+    item = SimpleNamespace(
+        name="plain", kind="text", path="plain_text.png", ground_truth="ok"
+    )
     result = await autotune_entrypoint._async_measure(
         {"vl_lanes": 2},
         [item],
@@ -257,7 +259,7 @@ async def test_undrained_predictor_invalidates_measurement(monkeypatch):
         async def aclose(self, timeout):
             return False
 
-    async def measure(*_args):
+    async def measure(*_args, **_kwargs):
         return {"measurement": "completed"}
 
     factory = httpx.AsyncClient
@@ -265,7 +267,9 @@ async def test_undrained_predictor_invalidates_measurement(monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", lambda: factory(transport=transport))
     monkeypatch.setattr("ocrserver.pipeline_backend.PipelineBackend", Pipeline)
     monkeypatch.setattr(autotune_entrypoint, "_measure_workload", measure)
-    item = SimpleNamespace(kind="text", path="plain_text.png", ground_truth="expected")
+    item = SimpleNamespace(
+        name="plain", kind="text", path="plain_text.png", ground_truth="expected"
+    )
     with pytest.raises(RuntimeError, match="native work"):
         await autotune_entrypoint._async_measure(
             {"vl_lanes": 2}, [item], "http://test/v1", "model"

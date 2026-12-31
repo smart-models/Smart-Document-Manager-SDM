@@ -12,6 +12,7 @@ import shutil
 import threading
 import weakref
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -799,6 +800,42 @@ async def test_calibration_counts_only_unresolved_tables(monkeypatch, reread, ex
     (structure,) = result["_table_signatures"]
     assert sum(part[0] == "td" for part in structure) == 4
     assert ("☐",) in structure
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keep_tables", [True, False])
+async def test_calibration_keeps_original_form_tables_only_on_request(
+    monkeypatch, keep_tables
+):
+    async def monitor(_url, stop):
+        await stop.wait()
+        return {"peak_kv_cache_pct": 0.1, "preemption_total": 0, "samples": 1}
+
+    async def fetch(_url):
+        return {"kv_cache_pct": 0.1, "preemption_total": 0}
+
+    table = "<table><tr><td>1</td></tr></table>"
+
+    class Pipeline:
+        async def parse_page(self, *_args):
+            return {
+                "markdown": table.replace("<td>", "<td style='text-align: center'>"),
+                "blocks": [
+                    SimpleNamespace(type="text", content="Total 1"),
+                    SimpleNamespace(type="table", content=table),
+                ],
+            }
+
+    monkeypatch.setattr(autotune_entrypoint, "_monitor_vllm_metrics", monitor)
+    monkeypatch.setattr(autotune_entrypoint, "_fetch_vllm_metrics", fetch)
+    result = await autotune_entrypoint._measure_workload(
+        Pipeline(),
+        {"vl_lanes": 2},
+        [("table", b"image", "1")],
+        "http://test/v1",
+        keep_tables=keep_tables,
+    )
+    assert result.get("_form_tables") == ([(0, 1, table)] if keep_tables else None)
 
 
 @pytest.mark.parametrize(
