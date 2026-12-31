@@ -191,9 +191,12 @@ recorded selection even if the env file later changes. A successful `down`
 clears the active record. Specify the same project name for recovery.
 Dry runs perform no writes or hardware probes.
 
-The default `OCR_VLLM_IMAGE=ocr-vllm:0.32.0-security` is built from
-`Dockerfile.vllm`. When migrating from the old upstream `v0.26.0` default, replace
-that setting with the new default to receive the security updates. A custom image
+The default `OCR_VLLM_IMAGE=ocr-vllm:0.33.0-security` is built from
+`Dockerfile.vllm`. An env file kept across an upgrade can still name the engine of
+an earlier release, such as `ocr-vllm:0.32.0-security`. `up`, `verify`, `build` and
+`pull` refuse it, because the launch settings match the current engine only.
+Replace the value with the default. When migrating from the old upstream `v0.26.0`
+image, make the same change to receive the security updates. A custom image
 override is preserved: launchers skip its build and `pull` fetches it from its
 registry; its dependencies require their own audit. With a custom override, use
 the launchers instead of `docker compose up --build`: Compose treats `image` as a
@@ -502,7 +505,7 @@ with credentials, model caches or trial outputs.
 1. `freeze --source DIR/A/source` builds dedicated images and saves source
    hashes, image IDs and installed package versions in `DIR/A/seal-N.json`.
    Use another name for each build. Only a separate candidate may specify
-   `--recipe Dockerfile.vllm-033` or `--recipe Dockerfile.vllm-036`.
+   `--recipe Dockerfile.vllm-036`.
    The 0.36 trial image passes its package checks with Torch's NCCL 2.30.7
    pin, but rejects the shipped WSL runner setting. Keep it out of deployment.
    Use `--api-from R32` on a candidate freeze to reuse the sealed API image
@@ -579,7 +582,7 @@ launcher `up` so layout and vLLM agree on the new limits.
 Keep the shipped quick, balanced profile for mixed use. A fixed lane count
 requires evidence for the specific device, image, model and container limits.
 No fixed throughput configuration has passed all acceptance checks. For an
-isolated, cold run on a compatible device with the pinned vLLM 0.32.0 image,
+isolated, cold run on a compatible device with the pinned vLLM 0.33.0 image,
 use a dedicated shell and leave manual lane and engine overrides unset.
 The following examples use device 0.
 

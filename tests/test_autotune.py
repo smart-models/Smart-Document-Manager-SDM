@@ -152,12 +152,15 @@ def test_vllm_command_pins_revision_and_seed():
     tier = {
         "gpu_memory_utilization": 0.6,
         "max_num_seqs": 8,
+        "max_num_batched_tokens": 8192,
         "dtype": "bfloat16",
         "max_model_len": 16384,
         "enforce_eager": False,
     }
 
     command = build_vllm_command(tier, "model", 8080)
+    assert "--trust-remote-code" not in command
+    assert "--trust-request-mm-kwargs" in command
 
     assert command[command.index("--revision") + 1] == DEFAULT_MODEL_REVISION
     assert command[command.index("--code-revision") + 1] == DEFAULT_MODEL_REVISION

@@ -17,6 +17,8 @@ COMMANDS = {"up", "verify", "config", "build", "pull", "restart", "urls"}
 ARCHIVE_ONLY_OVERLAY = "compose.archive-only.yml"
 CPU_OVERLAY = "compose.cpu.yml"
 CPU_MODEL = "ocr-cpu-vl"
+# Default of compose.yml and .env.example, built from Dockerfile.vllm.
+DEFAULT_VLLM_IMAGE = "ocr-vllm:0.33.0-security"
 
 
 class ConfigurationError(ValueError):
@@ -316,10 +318,22 @@ def build_plan(
         base += ["--profile", "storage"]
     built = ["ocr-api"] + (["ocr-mcp"] if mcp else [])
     model_image = environment.get("OCR_VLLM_IMAGE", "").strip()
+    # Env files copied from an older template pin that release's engine. The
+    # launcher would run it as a custom image with settings made for this one.
+    if (
+        command in {"up", "verify", "build", "pull"}
+        and not archive_only
+        and not cpu_only
+        and model_image != DEFAULT_VLLM_IMAGE
+        and re.fullmatch(r"ocr-vllm:\d+\.\d+\.\d+-security", model_image)
+    ):
+        raise ConfigurationError(
+            f"OCR_VLLM_IMAGE={model_image} belongs to another SDM release. "
+            f"Set OCR_VLLM_IMAGE={DEFAULT_VLLM_IMAGE} in the environment file."
+        )
     # Archive-only never builds, pulls or starts the model server.
     build_model = cpu_only or (
-        not archive_only
-        and (not model_image or model_image == "ocr-vllm:0.32.0-security")
+        not archive_only and (not model_image or model_image == DEFAULT_VLLM_IMAGE)
     )
     if not archive_only and not build_model:
         result.warnings.append(

@@ -14,12 +14,12 @@
     "sha256": "82a642b344bec4cf95356d198c92033386d1271f7f67a02b8ff790225e70cf54"
   },
   "vllm": {
-    "image": "ocr-vllm:0.32.0-security",
-    "image_id": "sha256:25e585cc1beb76882b71b9503868cd6f6f4e9bd73c81f2a4696f2e2cac350e30",
+    "image": "ocr-vllm:0.33.0-security",
+    "image_id": "sha256:0dd9993dd02a3cf43784213e0deac17e8fdc88997672c9a2c8fa266ff502feeb",
     "python": "3.12.3",
     "lock": "vllm-py312-linux.txt",
-    "sha256": "e3117e2cabb6499b7971db6dc6e870b4c9ae23019e0091a4b90bafe0948ff068",
-    "base_image": "vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34"
+    "sha256": "6a6705406ed17d98086f0af5a8d968d21ccc801d87dfd155625b86dca6d4e885",
+    "base_image": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e"
   },
   "cpu": {
     "image": "ocr-api:cpu",

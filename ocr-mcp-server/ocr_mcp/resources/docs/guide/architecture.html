@@ -777,7 +777,7 @@
         <article class="scene" id="scene-3" aria-labelledby="scene-title-3">
           <div class="scene-copy"><span class="scene-number">04 / Read each region</span><h3 id="scene-title-3">PaddleOCR-VL reads<br>block by block.</h3><p>The API crops each labelled region and sends it to <code>vllm-paddleocr</code>. Slot and memory budgets bound how many elements recognize at once; lanes bound parse concurrency.</p><span class="owner">vllm-paddleocr · GPU vision-language inference</span><div class="scene-takeaway">/ocr focused tasks share the same GPU under dedicated slot and memory budgets.</div></div>
           <div class="scene-art">
-            <div class="model-runtime" data-enter><span class="art-label">On your NVIDIA GPU</span><strong>PaddleOCR-VL-1.8</strong><span class="tag">served as PaddleOCR-VL-0.9B · vLLM 0.32.0 · :8080</span></div>
+            <div class="model-runtime" data-enter><span class="art-label">On your NVIDIA GPU</span><strong>PaddleOCR-VL-1.8</strong><span class="tag">served as PaddleOCR-VL-0.9B · vLLM 0.33.0 · :8080</span></div>
             <div class="signal-grid"><div class="signal-box" data-enter><h4>▤ Crops in</h4><div class="vector-cells" aria-hidden="true"></div><p>Labelled regions dispatched within lane and inflight budgets</p></div><div class="signal-box sparse" data-enter><h4>✎ Text out</h4><p>Markdown text, HTML tables with rowspan/colspan, LaTeX formulas, chart and seal descriptions — per block, with 413 (size or pixel budget), 429 (rate limit) and 503 (<code>shutting_down</code>, or <code>backend_unavailable</code> while the vLLM circuit breaker is open) pressure signals instead of unbounded queues.</p></div></div>
             <p class="art-note" data-enter>Admission defaults: 32 element slots, 512 MiB shared element memory.</p>
           </div>
@@ -834,7 +834,7 @@
         <span class="eyebrow">Container · vllm-paddleocr</span>
         <h3>vLLM · 8081 on the host</h3>
         <p>The GPU model server serves PaddleOCR-VL through an OpenAI-compatible API. Compose uses port 8080 internally; the host port exposes its API and docs.</p>
-        <div class="concept-example"><strong>NVIDIA GPU required</strong> · vLLM 0.32.0 · model revision pinned to <code>104b2c07</code>.</div>
+        <div class="concept-example"><strong>NVIDIA GPU required</strong> · vLLM 0.33.0 · model revision pinned to <code>104b2c07</code>.</div>
       </article>
       <article class="service--accent">
         <span class="eyebrow">Container · smart-document-mcp · service ocr-mcp</span>

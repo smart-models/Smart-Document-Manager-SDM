@@ -203,6 +203,17 @@ def _throughput_budget(gpu: GpuInfo, env: Mapping[str, str]) -> tuple[int, float
     return seq, fraction
 
 
+def token_budget(total_gb: float, fraction: float) -> int:
+    """Size the encoder budget from allocated VRAM, including manual limits.
+
+    vLLM 0.33 encodes images in native batches and reserves encoder memory in
+    proportion to this budget. With 4 GiB allocated, 16384 tokens leave no room
+    for the KV cache, while 8192 leave about 0.8 GiB. The estimate uses the
+    memory granted to vLLM, because a large shared card can grant little.
+    """
+    return 16384 if total_gb * fraction >= 5.5 else 8192
+
+
 def select_tier(gpu: GpuInfo | None, env: Mapping[str, str]) -> dict:
     """Choose launch capacity from GPU resources and validated explicit overrides.
 
@@ -259,6 +270,8 @@ def select_tier(gpu: GpuInfo | None, env: Mapping[str, str]) -> dict:
         "dtype": dtype,
         "enforce_eager": enforce_eager,
         "max_model_len": 16384,
+        "max_num_batched_tokens": _env_int(env, "OCR_VLLM_MAX_NUM_BATCHED_TOKENS")
+        or token_budget((gpu.vram_total_gb or gpu.vram_gb) if gpu else 0, mem_util),
     }
 
 
@@ -274,7 +287,8 @@ def build_vllm_command(
     if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
         raise ValueError("OCR_VLLM_PORT must be an integer within [1, 65535]")
     max_num_batched_tokens = str(
-        _env_int(env, "OCR_VLLM_MAX_NUM_BATCHED_TOKENS") or 16384
+        _env_int(env, "OCR_VLLM_MAX_NUM_BATCHED_TOKENS")
+        or tier["max_num_batched_tokens"]
     )
     served_model_name = (
         _env_str(env, "OCR_VLLM_SERVED_MODEL_NAME") or "PaddleOCR-VL-0.9B"
@@ -294,7 +308,6 @@ def build_vllm_command(
         "0.0.0.0",
         "--port",
         str(port),
-        "--trust-remote-code",
         # The API sends per-request mm_processor_kwargs (min/max pixels); the
         # client is our own trusted ocr-api container on the private network.
         "--trust-request-mm-kwargs",

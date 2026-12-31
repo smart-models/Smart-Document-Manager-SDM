@@ -2,10 +2,12 @@
 
 import json
 from dataclasses import asdict
+from pathlib import Path
 
 import pytest
 
 from scripts.stack_core import (
+    DEFAULT_VLLM_IMAGE,
     ConfigurationError,
     build_plan,
     redact_config,
@@ -144,6 +146,27 @@ def test_custom_vllm_image_is_pulled_and_never_overwritten_by_launcher_builds():
         "pull",
         "vllm-paddleocr",
     ]
+
+
+def test_default_vllm_image_matches_compose_and_template():
+    root = Path(__file__).resolve().parents[1]
+    compose = (root / "compose.yml").read_text(encoding="utf-8")
+    template = (root / ".env.example").read_text(encoding="utf-8")
+    assert f"${{OCR_VLLM_IMAGE:-{DEFAULT_VLLM_IMAGE}}}" in compose
+    assert f"OCR_VLLM_IMAGE={DEFAULT_VLLM_IMAGE}" in template.splitlines()
+
+
+def test_engine_image_of_another_release_is_refused_before_launch():
+    """An env file kept across an upgrade must not start the previous engine."""
+    stale = {"OCR_VLLM_IMAGE": "ocr-vllm:0.32.0-security"}
+    for command in ("up", "verify", "build", "pull"):
+        with pytest.raises(ConfigurationError, match=DEFAULT_VLLM_IMAGE):
+            plan(command, env=stale)
+        assert plan(command, env={"OCR_VLLM_IMAGE": DEFAULT_VLLM_IMAGE}).warnings == []
+        assert plan(command, env={**stale, "OCR_CPU_ONLY": "true"})
+    # Recovery and inspection of a running older stack stay available.
+    for command in ("restart", "config", "urls"):
+        assert plan(command, env=stale)
 
 
 @pytest.mark.parametrize(

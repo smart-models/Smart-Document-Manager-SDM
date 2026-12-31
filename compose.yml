@@ -16,7 +16,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.vllm
-    image: ${OCR_VLLM_IMAGE:-ocr-vllm:0.32.0-security}
+    image: ${OCR_VLLM_IMAGE:-ocr-vllm:0.33.0-security}
     container_name: vllm-paddleocr
     labels:
       sdm.runtime-id: ${SDM_RUNTIME_ID:-}

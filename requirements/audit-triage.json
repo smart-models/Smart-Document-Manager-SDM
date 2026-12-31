@@ -1,7 +1,7 @@
 [
   {
     "lock": "vllm-py312-linux.txt",
-    "sha256": "e3117e2cabb6499b7971db6dc6e870b4c9ae23019e0091a4b90bafe0948ff068",
+    "sha256": "6a6705406ed17d98086f0af5a8d968d21ccc801d87dfd155625b86dca6d4e885",
     "package": "setuptools",
     "version": "80.10.2",
     "advisories": [
@@ -9,47 +9,105 @@
       "PYSEC-2026-3447"
     ],
     "expires": "2027-01-31",
-    "reason": "CVE-2026-59890 affects source-distribution publishing with Unicode-normalizing filesystems (macOS APFS/HFS+). This Linux model server does not build or publish sdists; that operation is absent from its request path. The fix exists only in 83.0.0 and later, with no 80.x backport, while vLLM 0.32.0 requires setuptools <81 on Python 3.12; vLLM 0.33.0 and LMCache 0.5.7.post1, the latest releases on 2026-11-15, keep the same <81 bound, so installing 83 would break the declared requirements of both. Review again if the runtime or its build responsibilities change, or when vLLM or LMCache allow setuptools 83 or later.",
+    "reason": "CVE-2026-59890 affects source-distribution publishing with Unicode-normalizing filesystems (macOS APFS/HFS+). This Linux model server does not build or publish sdists; that operation is absent from its request path. The fix exists only in 83.0.0 and later, with no 80.x backport, while vLLM 0.33.0 requires setuptools <81 on Python 3.12, and so does LMCache through 0.6.0, its latest release on 2026-12-31. Installing 83 would break the declared requirements of both. Review again if the runtime or its build responsibilities change, or when vLLM and LMCache allow setuptools 83 or later.",
     "source": "https://github.com/pypa/setuptools/security/advisories/GHSA-h35f-9h28-mq5c",
-    "image_id": "sha256:25e585cc1beb76882b71b9503868cd6f6f4e9bd73c81f2a4696f2e2cac350e30"
+    "image_id": "sha256:0dd9993dd02a3cf43784213e0deac17e8fdc88997672c9a2c8fa266ff502feeb"
   },
   {
     "lock": "vllm-py312-linux.txt",
-    "sha256": "e3117e2cabb6499b7971db6dc6e870b4c9ae23019e0091a4b90bafe0948ff068",
+    "sha256": "6a6705406ed17d98086f0af5a8d968d21ccc801d87dfd155625b86dca6d4e885",
     "package": "setuptools",
     "version": "80.10.2",
     "advisories": [
       "GHSA-xmj3-9gf7-h52w"
     ],
     "expires": "2027-01-31",
-    "reason": "The path escape needs Windows: a drive-qualified absolute path in a wheel's namespace_packages.txt makes os.path.join discard the egg directory during setuptools' legacy install_as_egg path. This model server is a Linux image and installs no wheels at runtime. vLLM 0.32.0 requires setuptools <81 on Python 3.12, so the fixed 84.1.0 would break its declared requirements. Review again if the runtime or its build responsibilities change.",
+    "reason": "The path escape needs Windows: a drive-qualified absolute path in a wheel's namespace_packages.txt makes os.path.join discard the egg directory during setuptools' legacy install_as_egg path. This model server is a Linux image and installs no wheels at runtime. vLLM 0.33.0 requires setuptools <81 on Python 3.12, so the fixed 84.1.0 would break its declared requirements. Review again if the runtime or its build responsibilities change.",
     "source": "https://github.com/pypa/setuptools/security/advisories/GHSA-xmj3-9gf7-h52w",
-    "image_id": "sha256:25e585cc1beb76882b71b9503868cd6f6f4e9bd73c81f2a4696f2e2cac350e30"
+    "image_id": "sha256:0dd9993dd02a3cf43784213e0deac17e8fdc88997672c9a2c8fa266ff502feeb"
   },
   {
     "lock": "vllm-py312-linux.txt",
-    "sha256": "e3117e2cabb6499b7971db6dc6e870b4c9ae23019e0091a4b90bafe0948ff068",
+    "sha256": "6a6705406ed17d98086f0af5a8d968d21ccc801d87dfd155625b86dca6d4e885",
     "package": "opentelemetry-api",
     "version": "1.40.0",
     "advisories": [
       "GHSA-xcq7-p3pf-p88h"
     ],
     "expires": "2027-01-31",
-    "reason": "CVE-2026-114603 is reached through TraceState.from_header when a W3C propagator extracts an inbound tracestate header. In vLLM 0.32.0 that extraction (vllm/tracing/otel.py extract_trace_context) runs only when --otlp-traces-endpoint is set; build_vllm_command never passes it or --tool-server and accepts no extra arguments, and no ASGI OpenTelemetry instrumentation is installed or registered. LMCache 0.5.6, the latest release in the base image, requires opentelemetry-api<=1.40.0, so the fixed 1.45.1 would break its declared requirements. Review again if tracing is enabled or LMCache allows a fixed release.",
+    "reason": "CVE-2026-114603 is reached through TraceState.from_header when a W3C propagator extracts an inbound tracestate header. In vLLM 0.33.0 that extraction (vllm/tracing/otel.py extract_trace_context) runs only when --otlp-traces-endpoint is set; build_vllm_command never passes it or --tool-server and accepts no extra arguments, and no ASGI OpenTelemetry instrumentation is installed or registered. LMCache 0.5.6, the release in the base image, requires opentelemetry-api<=1.40.0, so the fixed 1.45.1 would break its declared requirements. Review again if tracing is enabled or LMCache allows a fixed release.",
     "source": "https://github.com/open-telemetry/opentelemetry-python/security/advisories/GHSA-xcq7-p3pf-p88h",
-    "image_id": "sha256:25e585cc1beb76882b71b9503868cd6f6f4e9bd73c81f2a4696f2e2cac350e30"
+    "image_id": "sha256:0dd9993dd02a3cf43784213e0deac17e8fdc88997672c9a2c8fa266ff502feeb"
   },
   {
     "lock": "vllm-py312-linux.txt",
-    "sha256": "e3117e2cabb6499b7971db6dc6e870b4c9ae23019e0091a4b90bafe0948ff068",
+    "sha256": "6a6705406ed17d98086f0af5a8d968d21ccc801d87dfd155625b86dca6d4e885",
     "package": "opentelemetry-api",
     "version": "1.40.0",
     "advisories": [
       "GHSA-mf5v-w3w3-f6cg"
     ],
     "expires": "2027-01-31",
-    "reason": "CVE-2026-126360 is quadratic-time regex backtracking in TraceContextTextMapPropagator.extract() on a crafted traceparent that embeds a newline. In vLLM 0.32.0 the propagator sees request data only through extract_trace_context (vllm/tracing/otel.py), fed with trace_headers that AsyncLLM.add_request (vllm/v1/engine/async_llm.py) drops when otlp_traces_endpoint is None; the other caller, _get_smart_context, reads only os.environ. build_vllm_command never passes --otlp-traces-endpoint or --tool-server and accepts no extra arguments, and vLLM creates no MCP server, so the MCP SDK's OpenTelemetryMiddleware (the params._meta carrier the advisory names) never runs; conforming HTTP header values cannot carry the newline either. LMCache 0.5.7.post1, its latest release on 2026-11-15, requires opentelemetry-api<=1.40.0, so the fixed 1.45.2 would break its declared requirements. Review again if tracing is enabled, vLLM gains an MCP server, or LMCache allows a fixed release.",
+    "reason": "CVE-2026-126360 is quadratic-time regex backtracking in TraceContextTextMapPropagator.extract() on a crafted traceparent that embeds a newline. In vLLM 0.33.0 the propagator sees request data only through extract_trace_context (vllm/tracing/otel.py), fed with trace_headers that AsyncLLM.add_request (vllm/v1/engine/async_llm.py) drops when otlp_traces_endpoint is None; the other caller, _get_smart_context, reads only os.environ. build_vllm_command never passes --otlp-traces-endpoint or --tool-server and accepts no extra arguments, and vLLM creates no MCP server, so the MCP SDK's OpenTelemetryMiddleware (the params._meta carrier the advisory names) never runs; conforming HTTP header values cannot carry the newline either. LMCache 0.5.6, the release in the base image, requires opentelemetry-api<=1.40.0, so the fixed 1.45.2 would break its declared requirements. Review again if tracing is enabled, vLLM gains an MCP server, or LMCache allows a fixed release.",
     "source": "https://github.com/open-telemetry/opentelemetry-python/security/advisories/GHSA-mf5v-w3w3-f6cg",
-    "image_id": "sha256:25e585cc1beb76882b71b9503868cd6f6f4e9bd73c81f2a4696f2e2cac350e30"
+    "image_id": "sha256:0dd9993dd02a3cf43784213e0deac17e8fdc88997672c9a2c8fa266ff502feeb"
+  },
+  {
+    "lock": "vllm-py312-linux.txt",
+    "sha256": "6a6705406ed17d98086f0af5a8d968d21ccc801d87dfd155625b86dca6d4e885",
+    "package": "orjson",
+    "version": "3.13.0",
+    "advisories": [
+      "GHSA-x24x-6cph-g679",
+      "PYSEC-2026-4406",
+      "GHSA-gxwc-9pfr-x84p",
+      "PYSEC-2026-4404"
+    ],
+    "expires": "2027-01-31",
+    "reason": "CVE-2026-120506 and CVE-2026-111186 are out-of-bounds writes in orjson.dumps() on crafted nested arrays or lists of strings followed by numbers. No fixed orjson release exists on 2026-12-31 (3.13.0 is the latest) and vLLM 0.33.0 requires orjson>=3.11.6; every release in that range is affected. In the vLLM 0.33.0 image orjson is imported by two vLLM modules only: vllm/entrypoints/serve/utils/api_utils.py, whose create_json_response serves the embed, pooling, token_embed and scale-out render routes, and the hf3fs KV-connector metadata server. The render routes answer 403 without --enable-scale-out, which build_vllm_command never passes. OCR text therefore never reaches orjson.dumps(). The chat completion route used by ocr-api and /v1/models answer with the standard-library JSONResponse. build_vllm_command starts a generation model, configures no KV connector and accepts no extra arguments. Review again on a new orjson or vLLM release, or if pooling, embeddings, scale-out routes or a KV connector are enabled.",
+    "source": "https://github.com/ijl/orjson",
+    "image_id": "sha256:0dd9993dd02a3cf43784213e0deac17e8fdc88997672c9a2c8fa266ff502feeb"
+  },
+  {
+    "lock": "vllm-py312-linux.txt",
+    "sha256": "6a6705406ed17d98086f0af5a8d968d21ccc801d87dfd155625b86dca6d4e885",
+    "package": "orjson",
+    "version": "3.13.0",
+    "advisories": [
+      "GHSA-8w9h-qcf8-jg86",
+      "PYSEC-2026-4403",
+      "GHSA-xx49-6mph-j9xm",
+      "PYSEC-2026-4405"
+    ],
+    "expires": "2027-01-31",
+    "reason": "CVE-2026-111182 (key-cache collisions) and CVE-2026-111189 (released memoryview) need orjson.loads(). No fixed orjson release exists on 2026-12-31 (3.13.0 is the latest) and vLLM 0.33.0 requires orjson>=3.11.6; every release in that range is affected. In the vLLM 0.33.0 image orjson is imported by two vLLM modules only: vllm/entrypoints/serve/utils/api_utils.py, whose create_json_response serves the embed, pooling, token_embed and scale-out render routes, and the hf3fs KV-connector metadata server. The render routes answer 403 without --enable-scale-out, which build_vllm_command never passes. Only the hf3fs metadata server calls orjson.loads(), and SDM never starts it. The chat completion route used by ocr-api and /v1/models answer with the standard-library JSONResponse. build_vllm_command starts a generation model, configures no KV connector and accepts no extra arguments. Review again on a new orjson or vLLM release, or if pooling, embeddings, scale-out routes or a KV connector are enabled.",
+    "source": "https://github.com/ijl/orjson",
+    "image_id": "sha256:0dd9993dd02a3cf43784213e0deac17e8fdc88997672c9a2c8fa266ff502feeb"
+  },
+  {
+    "lock": "vllm-py312-linux.txt",
+    "sha256": "6a6705406ed17d98086f0af5a8d968d21ccc801d87dfd155625b86dca6d4e885",
+    "package": "pillow",
+    "version": "13.0.0",
+    "advisories": [
+      "GHSA-rr9w-vmjp-9cg9"
+    ],
+    "expires": "2027-01-31",
+    "reason": "CVE-2026-137940 crashes a process that runs an ImageMath integer division or modulo by -1 on a crafted mode-I image. No fixed Pillow release exists on 2026-12-31 and vLLM 0.33.0 requires pillow>=13.0.0. No Python package in the image outside Pillow itself references ImageMath, and the server no longer loads model code from the Hub. Review again on a new Pillow release or if image preprocessing changes.",
+    "source": "https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9",
+    "image_id": "sha256:0dd9993dd02a3cf43784213e0deac17e8fdc88997672c9a2c8fa266ff502feeb"
+  },
+  {
+    "lock": "vllm-py312-linux.txt",
+    "sha256": "6a6705406ed17d98086f0af5a8d968d21ccc801d87dfd155625b86dca6d4e885",
+    "package": "transformers",
+    "version": "5.20.2",
+    "advisories": [
+      "GHSA-p9cj-vqc4-6qf6"
+    ],
+    "expires": "2027-01-31",
+    "reason": "CVE-2026-145808 is a model-pin bypass in the HTTP handlers of the transformers serve command. The container executes vllm serve through stage1_entrypoint.py; neither vLLM nor LMCache references the transformers serve command, so those handlers are never started. The fix exists only in 5.25.0 and later, while vLLM 0.33.0 requires transformers <5.21.0. Review again when vLLM allows a fixed release.",
+    "source": "https://github.com/huggingface/transformers/security/advisories/GHSA-p9cj-vqc4-6qf6",
+    "image_id": "sha256:0dd9993dd02a3cf43784213e0deac17e8fdc88997672c9a2c8fa266ff502feeb"
   }
 ]

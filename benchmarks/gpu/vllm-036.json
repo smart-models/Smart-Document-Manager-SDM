@@ -6,5 +6,5 @@
   "manifest": "sha256:c2e25b009b8319d13555ef770547208444d6d5d8ab6eed6ef407871863a32ec1",
   "baseline_commit": "5d110af82c3a9cd655173adc3db969b4fb969984",
   "security_pins": "requirements/vllm-security.txt",
-  "security_blob": "837cecad71af407ebdb5f12a7dab94909bbc7257"
+  "security_blob": "bfcee5169cf2560bcd24a0434276c5df43023850"
 }
