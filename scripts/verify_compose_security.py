@@ -43,6 +43,8 @@ BASE_SERVICES = {"ocr-api", "ocr-mcp", MODEL_SERVICE}
 STORAGE_SERVICES = {"seaweedfs", "storage-gateway", "storage-init"}
 MODEL_ENVIRONMENT = {
     "HF_HOME",
+    "OPENBLAS_NUM_THREADS",
+    "OMP_NUM_THREADS",
     "PYTHONPATH",
     "OCR_VLLM_PORT",
     "OCR_LAYOUT_GPU_MEMORY_MB",
@@ -173,6 +175,8 @@ def _validate_group(config, devices, root):
             we.keys()
             - WORKER_DEFAULTS.keys()
             - {
+                "OPENBLAS_NUM_THREADS",
+                "OMP_NUM_THREADS",
                 "SDM_GPU_INDEX",
                 "SDM_GPU_UUID",
                 "SDM_RUNTIME_ID",

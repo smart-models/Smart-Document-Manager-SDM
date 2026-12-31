@@ -15,7 +15,13 @@ from ocrserver.autotune.fingerprint import fingerprint_digest, fingerprints_matc
 from ocrserver.autotune.gates import finite_number
 from ocrserver.autotune.tiers import _env_bool, _env_int
 
-PROFILE_SCHEMA_VERSION = 3
+PROFILE_SCHEMA_VERSION = 4
+FORM_NAME = "irs_form_943"
+
+
+def separate_form(fingerprint: dict, objective: str) -> bool:
+    """Split the GPU report workload from the form quality check."""
+    return fingerprint.get("layout_device_type") == "gpu" and objective != "latency"
 
 
 @dataclass(frozen=True)
@@ -150,6 +156,38 @@ def _valid_decisions(value: object) -> bool:
     )
 
 
+def _valid_hashes(values: object) -> bool:
+    return (
+        isinstance(values, list)
+        and bool(values)
+        and all(
+            isinstance(value, str)
+            and len(value) == 64
+            and all(char in "0123456789abcdef" for char in value)
+            for value in values
+        )
+    )
+
+
+def _valid_form_check(check: object) -> bool:
+    if not isinstance(check, dict) or check.get("name") != FORM_NAME:
+        return False
+    for key in ("cers", "durations_seconds", "output_sha256"):
+        if not isinstance(check.get(key), list) or len(check[key]) != 2:
+            return False
+    return (
+        check.get("passed") is True
+        and type(check.get("variable")) is bool
+        and finite_number(check.get("kv_cache_pct"))
+        and check["kv_cache_pct"] < 0.95
+        and all(finite_number(value) and value <= 0.60 for value in check["cers"])
+        and all(
+            finite_number(value) and value > 0 for value in check["durations_seconds"]
+        )
+        and _valid_hashes(check["output_sha256"])
+    )
+
+
 def _valid_profile(profile: object) -> bool:
     """Validate cached evidence before any decisions may influence API settings.
 
@@ -215,15 +253,12 @@ def _valid_profile(profile: object) -> bool:
             hashes = measurement.get("output_sha256")
             cers = measurement.get("cers")
             durations = measurement.get("durations_seconds")
+            if not _valid_hashes(hashes):
+                return False
             if (
-                not isinstance(hashes, list)
-                or not hashes
-                or any(
-                    not isinstance(value, str)
-                    or len(value) != 64
-                    or any(char not in "0123456789abcdef" for char in value)
-                    for value in hashes
-                )
+                separate_form(fingerprint, profile["objective"])
+                and (measurement is measurements[0] or measurement["promoted"])
+                and not _valid_form_check(measurement.get("form_check"))
             ):
                 return False
             if (

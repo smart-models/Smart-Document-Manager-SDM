@@ -68,8 +68,10 @@ def finite_number(value: object, *, minimum: float = 0.0) -> bool:
 
 def cer(reference: str, candidate: str) -> float:
     """Character error rate (Levenshtein / max(len_ref, 1))."""
+    if reference == candidate:
+        return 0.0
     if not reference:
-        return 1.0 if candidate else 0.0
+        return 1.0
     # Clamp to [0, 1]: CER is an error *rate*; insertion-heavy mismatches can
     # exceed 1 otherwise.
     return min(levenshtein(reference, candidate) / len(reference), 1.0)

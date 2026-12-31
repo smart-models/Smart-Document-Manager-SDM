@@ -206,12 +206,52 @@ async def test_calibration_reads_pdf_tables_again_as_parse_does(
 
 
 @pytest.mark.asyncio
+async def test_layout_initialization_precedes_page_warmup(monkeypatch):
+    import httpx
+    from types import SimpleNamespace
+
+    calls = []
+
+    class Pipeline:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def initialize(self, timeout):
+            calls.append(("load", timeout))
+
+        async def parse_page(self, raw, lanes, timeout):
+            calls.append(("page", timeout))
+            return {"markdown": "ok"}
+
+        async def aclose(self, timeout):
+            calls.append(("closed", timeout))
+
+    factory = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda _: httpx.Response(200))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda: factory(transport=transport))
+    monkeypatch.setattr("ocrserver.pipeline_backend.PipelineBackend", Pipeline)
+    item = SimpleNamespace(kind="text", path="plain_text.png", ground_truth="ok")
+    result = await autotune_entrypoint._async_measure(
+        {"vl_lanes": 2},
+        [item],
+        "http://test/v1",
+        "model",
+        Settings(request_timeout=600, page_timeout=20),
+    )
+    assert calls == [("load", 600), ("page", 20), ("page", 20), ("closed", 5)]
+    assert result["load_seconds"] >= 0
+
+
+@pytest.mark.asyncio
 async def test_undrained_predictor_invalidates_measurement(monkeypatch):
     import httpx
     from types import SimpleNamespace
 
     class Pipeline:
         def __init__(self, *args, **kwargs):
+            pass
+
+        async def initialize(self, timeout):
             pass
 
         async def aclose(self, timeout):

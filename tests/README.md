@@ -102,8 +102,9 @@ Use `tests/test_gpu_trial.py`, `tests/test_verify_gpu_profile.py` and
 and telemetry. `tests/test_gpu_counters.py` checks engine counters.
 `tests/test_verify_storage_live.py` checks the archive verifier with fixtures.
 `tests/test_gpu_candidate_image.py` checks the experimental
-image recipe offline. Runtime and profile limits are covered by the autotune
-tests. These checks do not qualify a physical GPU.
+image recipes offline. `tests/test_gpu_compare.py` checks the speed, quality
+and defect thresholds for paired trials. Runtime and profile limits are
+covered by the autotune tests. These checks do not qualify a physical GPU.
 
 `tests/test_gpu_wire.py`, `tests/test_gpu_pool.py` and
 `tests/test_mcp_gpu_health.py` exercise private protocol, scheduling and

@@ -80,6 +80,13 @@ calibration. The measurement uses effective API DPI, PDF limits, timeouts and
 rectification (`OCR_LAYOUT_RECTIFY`). Both settings enter the profile fingerprint.
 `OCR_PAGE_PARALLELISM` accepts only 1 because the predictor is serial.
 
+On a cache miss the API starts the layout predictor under
+`OCR_REQUEST_TIMEOUT`. This includes the first download of its weights.
+The warm-up image then gets its own `OCR_PAGE_TIMEOUT`. Only this first load
+and warm-up are excluded from the calibration budget. The baseline records
+their combined duration in `startup_seconds`. The launcher readiness timeout
+still covers the entire startup.
+
 On a confirmed GPU layout, Stage 2 reads the running engine's sequence
 limit. Stage 1 has already accounted for GPU memory. The API sets a ceiling
 for concurrent VL requests from one document and measures the candidates
@@ -103,7 +110,7 @@ guaranteeing a specific latency or reserving slots for individual callers.
   steps. Deadlines may end a sweep early. Only measured gains can win.
 - After checking the baseline, quick GPU `throughput` mode measures the
   candidates in descending and then ascending order. For a 16-sequence
-  engine the order is 2, 2, 16, 8, 4, 4, 8, 16. The mirrored pairs share
+  engine the speed trials run at 2, 2, 16, 8, 4, 4, 8, 16. The mirrored pairs share
   the same midpoint in the sequence, reducing bias from gradual changes
   in load. The runner estimates how many pairs fit from the baseline time.
   It mirrors that many candidates starting with the smallest, then tries
@@ -124,8 +131,9 @@ guaranteeing a specific latency or reserving slots for individual callers.
 
 ### GPU workload and scoring
 
-For GPU layout, `throughput` and `balanced` measure **eight documents
-covering twelve pages**. Two single-page PDFs exercise recognition of
+For GPU layout, `throughput` and `balanced` time **seven synthetic documents
+covering nine pages**. The three-page IRS form is a separate quality test.
+Two single-page PDFs exercise recognition of
 multiple regions on one page. The field report contains fourteen numbered
 entries in two columns, read from left to right across each row. The Italian
 bulletin contains ten sections in one column. Both use original multi-line
@@ -135,19 +143,19 @@ benchmark documents and holdout pages stay separate from calibration.
 - `throughput` ranks candidates by the two GPU reports with many independent
   regions. First average each report's time across repetitions. The score
   (`report_documents_per_min`) is 60 divided by the geometric mean of the
-  two times, in seconds. The short three-page PDF and the long form remain
-  part of the four-PDF and whole-workload checks.
-- `balanced` divides the geometric mean rate of all four PDFs, calculated
+  two times, in seconds. The three-page synthetic PDF also counts towards
+  the PDF and overall speed checks.
+- `balanced` divides the geometric mean rate of the three timed PDFs, calculated
   the same way, by the worst repetition's p95 over the
   four single-image reads. With four images this is the slowest read.
   This estimates the cost of short calls during serial calibration.
   Concurrent client latency still requires a mixed-traffic benchmark.
-- Measurements retain `pages_per_min` and `p95_seconds` over the entire
-  workload. Both GPU objectives record `geomean_documents_per_min` and
+- Measurements retain `pages_per_min` and `p95_seconds` over the seven
+  timed documents. Both GPU objectives record `geomean_documents_per_min` and
   `image_p95_seconds`. A candidate loses eligibility if overall pages per
   minute fall by more than 5% against either the baseline or the current
   winner. Both overall and PDF rates must be stable across repetitions.
-  For `throughput`, the same regression limit also applies to the four-PDF
+  For `throughput`, the same regression limit also applies to the three-PDF
   rate, and the two-report rate must independently pass the stability check.
   The profile records the time spent on completed rereads in
   `reread_seconds`, aligned with `durations_seconds` by pass and document.
@@ -157,14 +165,37 @@ benchmark documents and holdout pages stay separate from calibration.
   includes the manifest, all fixtures and the scoring code. A change to
   any of them invalidates saved profiles on the next launch.
 
+### Form quality check
+
+The runner reads `form943.pdf` twice at the baseline and reserves the
+observed time for two more readings at a faster setting. A slow reading
+can consume the remaining budget without changing the speed ranking.
+Quick mode checks the leading setting first, then earlier leaders if needed.
+Full mode checks contenders as they pass confirmation. When no faster setting
+passes, the verified baseline wins.
+
+Each finalist reading must match a different baseline reading. Either order
+is valid. Matches require identical digits, table structure and checkboxes,
+output CER at most 0.002 and a ground-truth CER increase of at most 0.01.
+If the baseline readings agree, the finalist's readings must also agree.
+Both passes must return nonempty output with CER at most 0.60, no unresolved
+table warnings and reliable KV-cache measurements below 95%.
+
+The profile records durations, CER, peak KV-cache usage and hashes under
+`measurements[].form_check`. A `variable` flag and a log warning identify
+disagreement between readings. Two matching pairs show that the same
+variants occurred in this run. They cannot establish an error frequency or
+certify the form's contents. Check extracted fields against the original.
+
 ## Behaviour contracts
 
 - `generate._font()` raises `ValueError` immediately if `fonts/DejaVuSans.ttf`
   is missing rather than falling back to a platform-dependent default font.
 - `_cer()` in `autotune_entrypoint.py` raises `ValueError` if a ground-truth
   entry normalizes to an empty string.
-- Autotune candidates require complete output, mean normalized CER <= 0.60
-  over the original six inputs and CER <= 0.60 on each additional GPU PDF.
+- Timed candidates require complete output, mean normalized CER <= 0.60
+  over the five common synthetic inputs (six original inputs for the legacy
+  workload) and CER <= 0.60 on each additional GPU PDF.
   Every document must meet the relative CER limit of 0.01, output
   equivalence <= 0.002 CER and measured KV-cache usage < 0.95. All repetitions
   must preserve the baseline's digit sequence per normalized document.
@@ -217,7 +248,15 @@ python -m pytest tests/test_calibration.py tests/test_autotune.py tests/test_aut
 |---|---|
 | `test_calibration.py` reports a SHA-256 mismatch | A fixture or `ground_truth.json` was modified; revert unintended edits or update `manifest.json` intentionally |
 | `Bundled calibration font is missing` | Confirm `calibration/fonts/DejaVuSans.ttf` is present and included in `.dockerignore` exceptions |
+| First layout load times out | Check the API logs, persistent PaddleX cache and `OCR_REQUEST_TIMEOUT`. The first image has a separate `OCR_PAGE_TIMEOUT`. |
+| Calibration succeeds with two lanes | Inspect `measurements[].rejection_reasons` in the saved profile. A changed digit, a different table structure or an unresolved table warning on one input can rule out a faster setting. If the reader loops on dot leaders, compare the extracted fields with `form943.pdf`. |
 | All autotune candidates fail quality gate on live GPU | Check `vllm-paddleocr` model health and inspect per-candidate CER logs from `autotune_entrypoint.py` |
+
+To resume the automatic search, clear `OCR_VL_LANES` and enable
+`OCR_AUTOTUNE=quick` or `full`. A fixed count becomes the baseline
+itself and remains in effect even on fallback. Set `OCR_AUTOTUNE_FORCE=true`
+for one launch to repeat a cached sweep. Check `autotune.action` and
+`autotune.effective.vl_lanes` in `/health`.
 
 ## Invariants
 

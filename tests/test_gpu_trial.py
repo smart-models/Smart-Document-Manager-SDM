@@ -276,3 +276,39 @@ def test_composed_mounts_checked_before_start(tmp_path):
         changed[n] = {**mounts[n], **change}
         with pytest.raises(ValueError):
             trial.check_composed_mounts(changed, tmp_path, trial.MODEL)
+
+
+def test_shared_api_requires_engine_only_differences(tmp_path, monkeypatch):
+    import json
+
+    folder = tmp_path / "R32"
+    folder.mkdir()
+    api = {"tag": "ref", "id": "sha256:abc"}
+    files = {"ocrserver/autotune/tiers.py": "old", "ocrserver/quality.py": "same"}
+    state = dict(
+        project=trial.project_name(tmp_path, "R32", 0),
+        uuid="GPU",
+        files=files,
+        source=trial.identity(files),
+        images={trial.API: api},
+    )
+    (folder / "seal-0.json").write_text(json.dumps(state))
+    monkeypatch.setattr(trial, "image_id", lambda tag: api["id"])
+    candidate = {**files, "ocrserver/autotune/tiers.py": "new"}
+
+    def shared(uuid="GPU"):
+        return trial.shared_api(tmp_path, "R32", 0, uuid, candidate)
+
+    assert shared() == api
+    with pytest.raises(ValueError):
+        shared("other")
+    candidate["ocrserver/quality.py"] = "different"
+    with pytest.raises(ValueError):
+        shared()
+    candidate.pop("ocrserver/quality.py")
+    with pytest.raises(ValueError):
+        shared()
+    candidate.update(files)
+    monkeypatch.setattr(trial, "image_id", lambda tag: None)
+    with pytest.raises(ValueError):
+        shared()

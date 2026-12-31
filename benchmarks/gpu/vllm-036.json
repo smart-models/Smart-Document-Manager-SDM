@@ -1,0 +1,10 @@
+{
+  "platform": "linux/amd64",
+  "recipe": "Dockerfile.vllm-036",
+  "nccl_version": "2.30.7",
+  "base": "vllm/vllm-openai:v0.36.0@sha256:690e6f539ad5745f0637f6eb0aff180733778e80c3a15fbed66952b131456aa2",
+  "manifest": "sha256:c2e25b009b8319d13555ef770547208444d6d5d8ab6eed6ef407871863a32ec1",
+  "baseline_commit": "5d110af82c3a9cd655173adc3db969b4fb969984",
+  "security_pins": "requirements/vllm-security.txt",
+  "security_blob": "837cecad71af407ebdb5f12a7dab94909bbc7257"
+}

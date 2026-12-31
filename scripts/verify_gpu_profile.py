@@ -30,19 +30,24 @@ class Item:
     expected: int
 
 
+def page_count(path):
+    """Count PDF pages. The pinned pypdfium2 has no document context manager."""
+    import pypdfium2 as pdfium
+
+    pdf = pdfium.PdfDocument(path)
+    try:
+        return len(pdf)
+    finally:
+        pdf.close()
+
+
 def corpus(root, scenario):
     """Validate the frozen workload before making any requests."""
     docs = []
     crops = []
     if scenario != "crops":
-        import pypdfium2 as pdfium
-
         for path in sorted((root / "native-pdf").glob("*.pdf")):
-            pdf = pdfium.PdfDocument(path)
-            try:
-                docs.append(Item(path, "parse", min(len(pdf), 20)))
-            finally:
-                pdf.close()
+            docs.append(Item(path, "parse", min(page_count(path), 20)))
         if len(docs) != 5 or sum(d.expected for d in docs) != 88:
             raise ValueError("Expected five native PDFs with 88 selected pages")
     if scenario != "native":
@@ -55,11 +60,41 @@ def corpus(root, scenario):
     return docs, crops
 
 
+def repeat_crop(crops, prefix, count):
+    """Select exactly one crop by SHA-256 prefix before scheduling reads."""
+    if not prefix or not count or count < 1:
+        raise ValueError("Expected a crop ID and positive repeat count")
+    matches = [
+        item
+        for item in crops
+        if hashlib.sha256(item.path.read_bytes()).hexdigest().startswith(prefix.lower())
+    ]
+    if len(matches) != 1:
+        raise ValueError("Expected a unique crop ID")
+    return matches * count
+
+
+def warning_error(body):
+    """Detect incomplete generation without retaining response content."""
+    warnings = body.get("warnings", [])
+    if not isinstance(warnings, list) or any(not isinstance(w, dict) for w in warnings):
+        return "invalid_response"
+    for code in ("generation_truncated", "generation_unverified"):
+        if any(w.get("code") == code for w in warnings):
+            return code
+    return None
+
+
 async def measure(client, item, scenario, occurrence):
     """Make exactly one POST, retaining only an opaque input ID and metrics."""
     doc = item.task == "parse"
     data = (
-        {"max_pages": "20", "dpi": "250", "output": "both", "include_images": "false"}
+        {
+            "max_pages": str(item.expected) if scenario == "document" else "20",
+            "dpi": "250",
+            "output": "both",
+            "include_images": "false",
+        }
         if doc
         else {"task": item.task}
     )
@@ -83,15 +118,15 @@ async def measure(client, item, scenario, occurrence):
                 valid, complete = page_counts(body, item.expected)
                 if not complete:
                     error = "incomplete_document"
+                else:
+                    error = warning_error(body)
+                    for page in body["pages"]:
+                        error = error or warning_error(page)
             elif not isinstance(body, dict) or not isinstance(body.get("result"), str):
                 error = "invalid_result"
-            elif any(
-                not isinstance(w, dict) or w.get("code") == "generation_truncated"
-                for w in body.get("warnings", [])
-            ):
-                error = "crop_warning"
             else:
-                valid = 1
+                error = warning_error(body)
+                valid = int(error is None)
     except httpx.TimeoutException:
         error = "timeout"
     except (httpx.HTTPError, ValueError, TypeError):
@@ -121,6 +156,10 @@ def summarize(rows, seconds):
     return dict(
         wall_seconds=seconds,
         valid_pages=valid,
+        crop_reads=len(rows) - len(docs),
+        crop_truncations=sum(
+            r["task"] != "parse" and r["error"] == "generation_truncated" for r in rows
+        ),
         complete_documents=sum(not r["error"] for r in docs),
         failed=sum(bool(r["error"]) for r in rows),
         latency_seconds=latency,
@@ -136,7 +175,16 @@ def trial_target(args):
 
 async def run(args):
     """Time one reproducible scenario with bounded clients and separate clocks."""
-    docs, crops = corpus(args.corpus, args.scenario)
+    if args.scenario == "document":
+        if not args.pdf or not args.expected_pages or args.expected_pages < 1:
+            raise ValueError("Expected a PDF and positive page count")
+        if page_count(args.pdf) != args.expected_pages:
+            raise ValueError("Unexpected PDF page count")
+        docs, crops = [Item(args.pdf, "parse", args.expected_pages)], []
+    else:
+        docs, crops = corpus(args.corpus, args.scenario)
+        if args.scenario == "repeat":
+            crops = repeat_crop(crops, args.crop_id, args.repeat)
     args.output_dir.mkdir(parents=True, exist_ok=False)
     url, token, before = trial_target(args)
     headers = {"Authorization": f"Bearer {token}"} if token else {}
@@ -189,7 +237,8 @@ async def run(args):
         overlapping_ocr=overlaps.count("ocr"),
     )
     summary["complete"] = not summary["failed"] and (
-        args.scenario != "mixed" or overlaps.count("ocr") >= 20
+        (args.scenario != "mixed" or overlaps.count("ocr") >= 20)
+        and (args.scenario != "repeat" or len(overlaps) == args.repeat)
     )
     (args.output_dir / "summary.json").write_text(
         json.dumps(summary, indent=2), encoding="utf-8"
@@ -201,12 +250,18 @@ def main():
     """Execute a fresh named workload without retrying inference."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--scenario", choices=("native", "crops", "mixed"), required=True
+        "--scenario",
+        choices=("native", "crops", "mixed", "document", "repeat"),
+        required=True,
     )
     parser.add_argument("--campaign", type=Path, required=True)
     parser.add_argument("--variant", required=True)
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--env-file", type=Path, default=ROOT / ".env")
+    parser.add_argument("--pdf", type=Path)
+    parser.add_argument("--expected-pages", type=int)
+    parser.add_argument("--crop-id")
+    parser.add_argument("--repeat", type=int)
     parser.add_argument("--clients", type=int, default=4)
     parser.add_argument("--corpus", type=Path, default=ROOT / "docs/corpus-1.8")
     parser.add_argument("--output-dir", type=Path, required=True)

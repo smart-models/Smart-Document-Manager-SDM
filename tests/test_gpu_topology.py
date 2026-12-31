@@ -56,11 +56,16 @@ def mounts(service):
 
 
 @pytest.mark.parametrize("devices", [(0, 2), (0, 2, 4), (1, 3, 5, 7)])
-def test_coordinator_has_space_for_the_selected_group(devices, monkeypatch):
+def test_gpu_group_thread_and_memory_limits(devices, monkeypatch):
     from ocrserver.config import Settings
     from ocrserver.gpu_client import document_slots
 
     config = resolve(render_overlay(devices))
+    for name in ("vllm-paddleocr", "ocr-worker"):
+        service = config["services"][f"{name}-g{devices[0]}"]
+        threads = str(max(1, int(float(service["cpus"]))))
+        assert service["environment"]["OPENBLAS_NUM_THREADS"] == threads
+        assert service["environment"]["OMP_NUM_THREADS"] == threads
     limit = int(config["services"]["ocr-api"]["mem_limit"])
     monkeypatch.setattr("pathlib.Path.read_text", lambda path: str(limit))
     assert document_slots(Settings(), len(devices)) == len(devices)

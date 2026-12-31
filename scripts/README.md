@@ -131,6 +131,14 @@ Use two or more distinct decimal indices without spaces, signs or leading
 zeroes for a group. The order is preserved. Archive-only mode rejects both
 explicit GPU switches and ignores both inherited selections.
 
+On large hosts, OpenBLAS and OpenMP can size their thread pools from the
+host CPU count and exhaust the container's 200-task limit. Compose sets
+`OPENBLAS_NUM_THREADS` and `OMP_NUM_THREADS` to 8 for vLLM and 4 for
+`ocr-api`. These per-process settings stay fixed if you change `OCR_API_CPUS`.
+In a GPU group, each engine and worker uses its share of 8 and 4 respectively,
+rounded down to at least one thread. The CPU-only entrypoints set their own
+thread counts.
+
 The experimental group runs one private model and OCR worker per selected
 GPU. Each model must fit on its own GPU. Independent documents can run
 concurrently. Each document stays on one worker. Only the coordinator serves
@@ -494,7 +502,13 @@ with credentials, model caches or trial outputs.
 1. `freeze --source DIR/A/source` builds dedicated images and saves source
    hashes, image IDs and installed package versions in `DIR/A/seal-N.json`.
    Use another name for each build. Only a separate candidate may specify
-   `--recipe Dockerfile.vllm-033`.
+   `--recipe Dockerfile.vllm-033` or `--recipe Dockerfile.vllm-036`.
+   The 0.36 trial image passes its package checks with Torch's NCCL 2.30.7
+   pin, but rejects the shipped WSL runner setting. Keep it out of deployment.
+   Use `--api-from R32` on a candidate freeze to reuse the sealed API image
+   from the same campaign and GPU. Export the same file set for both builds.
+   Only engine recipes, vLLM security pins, Stage 1 and its tier module may
+   differ. The image tag must still resolve to the recorded ID.
 2. `validate --env-file PATH` checks Compose, image IDs and device UUID
    without starting services. The environment file defaults to the root
    local configuration. Use the same file for `activate`. This trial runs
@@ -521,6 +535,26 @@ The native corpus contains 88 pages. Choose `crops` for element requests or `mix
 loopback API port from the process or local configuration. It never retries
 inference. Use a fresh directory for each run. See the [benchmark
 contract](../benchmarks/README.md#behaviour-contracts).
+
+Use `--scenario document --pdf PATH --expected-pages 38` for one complete
+PDF. The verifier checks the local page count and sends that exact limit.
+Native and mixed trials still request at most 20 pages per PDF. Use
+`--scenario repeat --crop-id 7da589cf --repeat 120 --clients 4` for a
+unique SHA-256 prefix under native PDF load. Check `crop_reads`,
+`crop_truncations` and `overlapping_crops` even on a failed run.
+Compare defect counts only when the two runs have the same number of
+reads and all reads overlap the PDF workload. A chart truncation counts
+as a defect even though the verifier returns a nonzero exit status.
+Report other errors separately. If the PDFs finish first, repeat both
+variants with the same longer PDF queue. A non-significant Fisher test
+does not establish equivalence.
+
+Compare five paired candidate/reference rates with
+`scripts.gpu_compare.speed_verdict` (default H200, `gpu="4060"` for the
+local check requiring a median ratio of at least 1.00), component points
+with `quality_verdict` and
+matched defect counts with `defect_verdict`. These checks alone do not
+qualify a release.
 
 Trials require 250 DPI, serial layout, table reread enabled, rectification
 off and the stock limits for page pixels and timeouts. Both the API and

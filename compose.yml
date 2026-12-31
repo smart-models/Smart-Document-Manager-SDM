@@ -35,6 +35,9 @@ services:
       - ./ocrserver:/app/ocrserver:ro
       - ocr-runtime-profile:/app/runtime
     environment:
+      # On large hosts, native pools can see every core and exhaust pids_limit.
+      OPENBLAS_NUM_THREADS: "8"
+      OMP_NUM_THREADS: "8"
       HF_HOME: /root/.cache/huggingface
       PYTHONPATH: /app
       OCR_VLLM_PORT: "8080"
@@ -104,6 +107,8 @@ services:
       - ./frontend/dist:/app/frontend/dist:ro
       - ocr-runtime-profile:/app/runtime:ro
     environment:
+      OPENBLAS_NUM_THREADS: "4"
+      OMP_NUM_THREADS: "4"
       OCR_SERVER_PORT: "8020"
       SDM_RUNTIME_ID: ${SDM_RUNTIME_ID:-}
       OCR_SERVER_API_TOKENS: ${OCR_SERVER_API_TOKENS:-}
@@ -155,8 +160,8 @@ services:
       OCR_SOFFICE_PATH: ${OCR_SOFFICE_PATH:-}
       OCR_OFFICE_TIMEOUT_SECONDS: ${OCR_OFFICE_TIMEOUT_SECONDS:-120}
       OCR_VLLM_HARDWARE_FILE: /app/runtime/vllm-hardware.json
-      # full: complete-corpus screening, then repeated validation of contenders.
-      # quick: two complete passes for each VL-concurrency candidate.
+      # Full screens then confirms contenders. Quick times each candidate twice.
+      # GPU balanced and throughput check Form 943 separately before promotion.
       OCR_AUTOTUNE: ${OCR_AUTOTUNE:-quick}
       OCR_TUNING_OBJECTIVE: ${OCR_TUNING_OBJECTIVE:-balanced}
       OCR_AUTOTUNE_FORCE: ${OCR_AUTOTUNE_FORCE:-false}

@@ -182,9 +182,14 @@ async def _async_measure(
         layout_threads=candidate.get("layout_threads"),
     )
     try:
-        return await _measure_workload(
+        started = time.monotonic()
+        await pipeline.initialize(settings.request_timeout)
+        load_seconds = time.monotonic() - started
+        result = await _measure_workload(
             pipeline, candidate, workload, vllm_url, settings
         )
+        result["load_seconds"] = load_seconds
+        return result
     finally:
         if await pipeline.aclose(timeout=5.0) is False:
             raise MeasurementIsolationError(

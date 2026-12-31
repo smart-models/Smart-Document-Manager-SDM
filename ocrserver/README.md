@@ -200,13 +200,16 @@ before using numerical results, even in the absence of warnings.
   while retaining the safe baseline of up to two lanes. `throughput` can
   use the full engine capacity. Both searches stop at 64 lanes. Explicit
   `OCR_VL_LANES` fixes the count up to the engine limit. GPU `throughput`
-  ranks multi-region reports and guards performance on all four PDFs and
-  the full workload. Quick mode runs the measured candidates in opposite
+  ranks multi-region reports and guards performance on three synthetic
+  PDFs and all seven timed inputs. Quick mode runs the measured candidates in opposite
   orders across two passes when time permits. When only the overall rate
   is unstable, it can recheck the baseline once and give one faster
   candidate a third pass if recovery is possible within the budget.
-  All measured passes count. `balanced` scores all four PDFs and
-  accounts for short image reads. The
+  All measured passes count. `balanced` scores the three synthetic PDFs and
+  accounts for short image reads. Both objectives check the IRS form
+  separately, pairing two readings at each prospective winner with two
+  baseline readings. The first predictor load uses `OCR_REQUEST_TIMEOUT`
+  before the first image gets its page timeout. The
   [calibration guide](../calibration/README.md#gpu-workload-and-scoring)
   describes the measurements and checks applied before saving a profile.
 - PDF blocks render into owned contiguous BGR arrays under the PDFium lock.
