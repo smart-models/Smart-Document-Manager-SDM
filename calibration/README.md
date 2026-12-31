@@ -177,7 +177,13 @@ passes, the verified baseline wins.
 Each finalist reading must match a different baseline reading. Either order
 is valid. Matches require identical digits, table structure and checkboxes,
 output CER at most 0.002 and a ground-truth CER increase of at most 0.01.
-If the baseline readings agree, the finalist's readings must also agree.
+One table difference is accepted, in one direction only. A reread of the main
+table can lose the blank amount column and the two unchecked boxes of line 16b.
+A finalist that restores exactly those fields passes, provided that every other
+cell and table is unchanged, including signs, punctuation and the cell that
+holds each amount. A finalist that loses the fields is rejected.
+If the baseline readings agree, the finalist's readings must also agree. A
+finalist with restored fields in only one of its readings counts as variable.
 Both passes must return nonempty output with CER at most 0.60, no unresolved
 table warnings and reliable KV-cache measurements below 95%.
 

@@ -31,6 +31,7 @@ from ocrserver.autotune.gates import (
     output_equivalence_gate,
     quality_gate_absolute,
     quality_gate_relative,
+    restores_form_943,
     stability_gate,
 )
 from ocrserver.autotune.profile import (
@@ -425,22 +426,37 @@ def _check_form(
     if any(not r["outputs"][0].strip() for r in readings):
         reasons.append("empty reading")
 
-    def matches(actual: dict, expected: dict) -> bool:
+    def same_text(actual: dict, expected: dict) -> bool:
         return (
-            actual.get("_table_signatures") == expected.get("_table_signatures")
-            and output_equivalence_gate(actual["outputs"], expected["outputs"]).passed
+            output_equivalence_gate(actual["outputs"], expected["outputs"]).passed
             and quality_gate_relative(actual["cers"], expected["cers"], 0.01).passed
+        )
+
+    def same_tables(actual: dict, expected: dict) -> bool:
+        return actual.get("_table_signatures") == expected.get("_table_signatures")
+
+    def matches(actual: dict, expected: dict) -> bool:
+        return same_tables(actual, expected) and same_text(actual, expected)
+
+    def admits(actual: dict, expected: dict) -> bool:
+        """Match the baseline, or keep form fields that its reading lost."""
+        return same_text(actual, expected) and (
+            same_tables(actual, expected)
+            or restores_form_943(
+                expected.get("_form_tables", []), actual.get("_form_tables", [])
+            )
         )
 
     def varies(pair: list[dict]) -> bool:
         left, right = pair
         return not matches(left, right) or not matches(right, left)
 
+    # Restored fields still count as variation: both readings must agree.
     variable = varies(readings)
     # Each baseline reading can explain only one result, in either order.
     if reference is not None:
         if not any(
-            matches(readings[0], left) and matches(readings[1], right)
+            admits(readings[0], left) and admits(readings[1], right)
             for left, right in (reference, reference[::-1])
         ):
             reasons.append("text, digits, table structure or CER differ from baseline")
