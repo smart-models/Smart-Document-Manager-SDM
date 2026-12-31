@@ -1,10 +1,10 @@
 {
   "app": {
     "image": "ocr-api:latest",
-    "image_id": "sha256:3f9e0c4c25aab67414345c47c664561f18c132a6d74c96d60ae9d81f7fec6f4f",
+    "image_id": "sha256:a429c6ab38b737133e06f7c5421ed67894be18adb1260ad3d15451ff487fa807",
     "python": "3.11.16",
     "lock": "app-py311-linux.txt",
-    "sha256": "fa9d7e469a80409261f1d40415699792e8bd8f0e5a5741d132c4522c207d94ab"
+    "sha256": "08471710944233190799094b9f3ffb7d9cccec7719b5b7114969cfb082003766"
   },
   "mcp": {
     "image": "personal-smart-ocr-mcp:latest",
@@ -23,7 +23,7 @@
   },
   "cpu": {
     "image": "ocr-api:cpu",
-    "image_id": "sha256:5d608f1ebe76974093c4562329b9feef1bed32cdd0ffc6c36426c58c05a2c24c",
+    "image_id": "sha256:1a26a191d577df4c6e7f7b858000a8165bfd53b5493e5311cea148100f11f728",
     "python": "3.11.16",
     "lock": "cpu-py311-linux.txt",
     "sha256": "f82f9ca751c88882de8088ff19c57705356b7d4553500af45fb0cc982026532d"
